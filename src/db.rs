@@ -78,6 +78,7 @@ pub struct VideoView {
     pub thumb_key: Option<String>,
     pub thumb_custom: bool,
     pub cached_ready: bool,
+    pub is_landscape: bool,
     pub duration_sec: Option<i64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
@@ -742,6 +743,7 @@ impl Database {
             thumb_key: thumb_key.map(String::from),
             thumb_custom: false,
             cached_ready: false,
+            is_landscape: crate::media::is_landscape_dims(Some(width), Some(height)),
             duration_sec: Some(duration_sec),
             width: Some(width),
             height: Some(height),
@@ -780,7 +782,10 @@ impl Database {
             params![video_id, user_id],
             |r| {
                 let vid: String = r.get(0)?;
-                let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
+                let width: Option<i64> = r.get(6)?;
+                let height: Option<i64> = r.get(7)?;
+                let is_landscape = crate::media::is_landscape_dims(width, height);
+                let cached_ready = crate::media::cache_path_for(&data_dir, &vid, is_landscape).exists();
                 Ok(VideoView {
                     id: vid,
                     name: r.get(1)?,
@@ -788,9 +793,10 @@ impl Database {
                     thumb_key: r.get(3)?,
                     thumb_custom: r.get::<_, i64>(4)? != 0,
                     cached_ready,
+                    is_landscape,
                     duration_sec: r.get(5)?,
-                    width: r.get(6)?,
-                    height: r.get(7)?,
+                    width,
+                    height,
                     size_bytes: r.get(8)?,
                     created_at: r.get(9)?,
                 })
@@ -805,7 +811,10 @@ impl Database {
         let data_dir = self.cfg.data_dir.clone();
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<VideoView> {
             let vid: String = r.get(0)?;
-            let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
+            let width: Option<i64> = r.get(6)?;
+            let height: Option<i64> = r.get(7)?;
+            let is_landscape = crate::media::is_landscape_dims(width, height);
+            let cached_ready = crate::media::cache_path_for(&data_dir, &vid, is_landscape).exists();
             Ok(VideoView {
                 id: vid,
                 name: r.get(1)?,
@@ -813,9 +822,10 @@ impl Database {
                 thumb_key: r.get(3)?,
                 thumb_custom: r.get::<_, i64>(4)? != 0,
                 cached_ready,
+                is_landscape,
                 duration_sec: r.get(5)?,
-                width: r.get(6)?,
-                height: r.get(7)?,
+                width,
+                height,
                 size_bytes: r.get(8)?,
                 created_at: r.get(9)?,
             })
@@ -852,7 +862,10 @@ impl Database {
                 params![video_id, user_id],
                 |r| {
                     let vid: String = r.get(0)?;
-                    let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
+                    let width: Option<i64> = r.get(6)?;
+                    let height: Option<i64> = r.get(7)?;
+                    let is_landscape = crate::media::is_landscape_dims(width, height);
+                    let cached_ready = crate::media::cache_path_for(&data_dir, &vid, is_landscape).exists();
                     Ok(VideoView {
                         id: vid,
                         name: r.get(1)?,
@@ -860,9 +873,10 @@ impl Database {
                         thumb_key: r.get(3)?,
                         thumb_custom: r.get::<_, i64>(4)? != 0,
                         cached_ready,
+                        is_landscape,
                         duration_sec: r.get(5)?,
-                        width: r.get(6)?,
-                        height: r.get(7)?,
+                        width,
+                        height,
                         size_bytes: r.get(8)?,
                         created_at: r.get(9)?,
                     })
@@ -1024,9 +1038,9 @@ impl Database {
         if input.account_ids.is_empty() {
             bail!("Pilih minimal satu akun tujuan");
         }
-        if self.get_video(Some(user_id), &input.video_id)?.is_none() {
+        let Some(video) = self.get_video(Some(user_id), &input.video_id)? else {
             bail!("Video tidak ditemukan");
-        }
+        };
         if let Some(ref sched) = input.schedule_at {
             chrono::DateTime::parse_from_rfc3339(sched)
                 .map_err(|_| anyhow!("Format waktu jadwal tidak valid"))?;
@@ -1049,6 +1063,10 @@ impl Database {
                 bail!("Salah satu akun tujuan tidak valid");
             };
             accs.push(a);
+        }
+
+        if video.is_landscape && accs.iter().any(|(_, p)| p != "youtube") {
+            bail!("Video 16:9 (landscape) hanya dapat dipublikasikan ke YouTube");
         }
 
         let tags_json = serde_json::to_string(&input.hashtags.unwrap_or_default())?;
@@ -1146,15 +1164,23 @@ impl Database {
         }
 
         for item in &input.items {
-            let exists: Option<String> = tx
+            let dims: Option<(Option<i64>, Option<i64>)> = tx
                 .query_row(
-                    "SELECT id FROM videos WHERE id = ?1 AND user_id = ?2",
+                    "SELECT width, height FROM videos WHERE id = ?1 AND user_id = ?2",
                     params![item.video_id, user_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            if exists.is_none() {
+            let Some((w, h)) = dims else {
                 bail!("Salah satu video dalam batch tidak ditemukan");
+            };
+            if crate::media::is_landscape_dims(w, h) {
+                if input.items.len() > 1 {
+                    bail!("Video 16:9 (landscape) hanya dapat dikirim 1 konten per publikasi (khusus YouTube)");
+                }
+                if accs.iter().any(|(_, p)| p != "youtube") {
+                    bail!("Video 16:9 (landscape) hanya dapat dipublikasikan ke YouTube");
+                }
             }
         }
 
@@ -1331,7 +1357,10 @@ impl Database {
             let videos = vid_stmt
                 .query_map(params![user_id], |r| {
                     let vid: String = r.get(0)?;
-                    let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
+                    let width: Option<i64> = r.get(6)?;
+                    let height: Option<i64> = r.get(7)?;
+                    let is_landscape = crate::media::is_landscape_dims(width, height);
+                    let cached_ready = crate::media::cache_path_for(&data_dir, &vid, is_landscape).exists();
                     Ok(VideoView {
                         id: vid,
                         name: r.get(1)?,
@@ -1339,9 +1368,10 @@ impl Database {
                         thumb_key: r.get(3)?,
                         thumb_custom: r.get::<_, i64>(4)? != 0,
                         cached_ready,
+                        is_landscape,
                         duration_sec: r.get(5)?,
-                        width: r.get(6)?,
-                        height: r.get(7)?,
+                        width,
+                        height,
                         size_bytes: r.get(8)?,
                         created_at: r.get(9)?,
                     })

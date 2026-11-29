@@ -1,6 +1,6 @@
 use crate::adapters;
 use crate::db::{CreateBatchPostsInput, CreatePostsInput, Database, PROVIDERS};
-use crate::media::{cache_path_for, extract_thumbnail, normalize_custom_thumbnail, probe};
+use crate::media::{extract_thumbnail, normalize_custom_thumbnail, probe, remove_video_caches};
 use crate::security::safe_equal;
 use crate::worker;
 use axum::{
@@ -525,7 +525,7 @@ async fn api_delete_video(
     match ctx.db.delete_video(&uid, &id) {
         Ok(Some(v)) => {
             let _ = std::fs::remove_file(ctx.db.cfg.data_dir.join("uploads").join(&v.storage_key));
-            let _ = std::fs::remove_file(cache_path_for(&ctx.db.cfg.data_dir, &v.id));
+            remove_video_caches(&ctx.db.cfg.data_dir, &v.id);
             if let Some(tk) = v.thumb_key {
                 let _ = std::fs::remove_file(ctx.db.cfg.data_dir.join("thumbs").join(tk));
             }

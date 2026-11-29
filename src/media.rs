@@ -29,33 +29,48 @@ impl TranscodeMode {
     }
 }
 
-pub fn cache_path_for(data_dir: &Path, video_id: &str) -> std::path::PathBuf {
-    data_dir.join("cache").join(format!("{video_id}_9x16.mp4"))
+pub fn is_landscape_dims(width: Option<i64>, height: Option<i64>) -> bool {
+    matches!((width, height), (Some(w), Some(h)) if w > 0 && h > 0 && w > h)
 }
 
-fn stream_has_rotation(v_stream: &Value) -> bool {
+pub fn cache_path_for(data_dir: &Path, video_id: &str, landscape: bool) -> std::path::PathBuf {
+    let suffix = if landscape { "16x9" } else { "9x16" };
+    data_dir.join("cache").join(format!("{video_id}_{suffix}.mp4"))
+}
+
+pub fn remove_video_caches(data_dir: &Path, video_id: &str) {
+    let _ = std::fs::remove_file(cache_path_for(data_dir, video_id, false));
+    let _ = std::fs::remove_file(cache_path_for(data_dir, video_id, true));
+}
+
+fn stream_rotation_degrees(v_stream: &Value) -> i64 {
     if let Some(rot) = v_stream
         .get("tags")
         .and_then(|t| t.get("rotate"))
         .and_then(|r| r.as_str())
     {
-        if rot.trim().parse::<i64>().unwrap_or(0) % 360 != 0 {
-            return true;
+        let deg = rot.trim().parse::<i64>().unwrap_or(0);
+        if deg % 360 != 0 {
+            return deg;
         }
     }
     if let Some(side_list) = v_stream.get("side_data_list").and_then(|s| s.as_array()) {
         for item in side_list {
             if let Some(rot) = item.get("rotation").and_then(|r| r.as_i64()) {
                 if rot % 360 != 0 {
-                    return true;
+                    return rot;
                 }
             }
         }
     }
-    false
+    0
 }
 
-async fn is_stream_copy_compatible(ffprobe_bin: &str, file: &Path) -> bool {
+fn stream_has_rotation(v_stream: &Value) -> bool {
+    stream_rotation_degrees(v_stream) % 360 != 0
+}
+
+async fn is_stream_copy_compatible(ffprobe_bin: &str, file: &Path, landscape: bool) -> bool {
     let ext_ok = file
         .extension()
         .and_then(|e| e.to_str())
@@ -107,7 +122,12 @@ async fn is_stream_copy_compatible(ffprobe_bin: &str, file: &Path) -> bool {
     let width = v_stream.get("width").and_then(|w| w.as_i64()).unwrap_or(0);
     let height = v_stream.get("height").and_then(|h| h.as_i64()).unwrap_or(0);
 
-    if v_codec != "h264" || pix_fmt != "yuv420p" || width != 1080 || height != 1920 {
+    let dims_ok = if landscape {
+        width > height && width >= 640 && height >= 360
+    } else {
+        width == 1080 && height == 1920
+    };
+    if v_codec != "h264" || pix_fmt != "yuv420p" || !dims_ok {
         return false;
     }
     if stream_has_rotation(v_stream) {
@@ -164,6 +184,7 @@ pub async fn smart_prepare_video(
     src_path: &Path,
     cache_path: &Path,
     tmp_path: &Path,
+    landscape: bool,
 ) -> Result<(VideoMeta, TranscodeMode)> {
     if cache_path.exists() {
         if let Ok(meta) = probe(ffprobe_bin, cache_path).await {
@@ -174,18 +195,18 @@ pub async fn smart_prepare_video(
         let _ = std::fs::remove_file(cache_path);
     }
 
-    let (meta, mode) = if is_stream_copy_compatible(ffprobe_bin, src_path).await {
+    let (meta, mode) = if is_stream_copy_compatible(ffprobe_bin, src_path, landscape).await {
         match remux_faststart(ffmpeg_bin, ffprobe_bin, src_path, tmp_path).await {
             Ok(m) => (m, TranscodeMode::RemuxFast),
             Err(e) => {
                 eprintln!("[media] remux cepat gagal ({e}), beralih ke full transcode");
                 let _ = std::fs::remove_file(tmp_path);
-                let m = transcode(ffmpeg_bin, ffprobe_bin, src_path, tmp_path).await?;
+                let m = transcode(ffmpeg_bin, ffprobe_bin, src_path, tmp_path, landscape).await?;
                 (m, TranscodeMode::Transcoded)
             }
         }
     } else {
-        let m = transcode(ffmpeg_bin, ffprobe_bin, src_path, tmp_path).await?;
+        let m = transcode(ffmpeg_bin, ffprobe_bin, src_path, tmp_path, landscape).await?;
         (m, TranscodeMode::Transcoded)
     };
 
@@ -243,8 +264,14 @@ pub async fn probe(ffprobe_bin: &str, file: &Path) -> Result<VideoMeta> {
         })
         .unwrap_or(0.0);
 
-    let width = v_stream.get("width").and_then(|w| w.as_i64()).unwrap_or(0);
-    let height = v_stream.get("height").and_then(|h| h.as_i64()).unwrap_or(0);
+    let raw_w = v_stream.get("width").and_then(|w| w.as_i64()).unwrap_or(0);
+    let raw_h = v_stream.get("height").and_then(|h| h.as_i64()).unwrap_or(0);
+    let rot = stream_rotation_degrees(v_stream).abs() % 180;
+    let (width, height) = if rot == 90 {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
     let size_bytes = std::fs::metadata(file)?.len() as i64;
 
     Ok(VideoMeta {
@@ -355,25 +382,39 @@ pub async fn transcode(
     ffprobe_bin: &str,
     input: &Path,
     output: &Path,
+    landscape: bool,
 ) -> Result<VideoMeta> {
+    let (vf, crf, audio_br) = if landscape {
+        (
+            "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1",
+            "21",
+            "192k",
+        )
+    } else {
+        (
+            "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1",
+            "23",
+            "128k",
+        )
+    };
     let out = Command::new(ffmpeg_bin)
         .args(["-y", "-i"])
         .arg(input)
         .args([
             "-vf",
-            "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1",
+            vf,
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
             "-crf",
-            "23",
+            crf,
             "-pix_fmt",
             "yuv420p",
             "-c:a",
             "aac",
             "-b:a",
-            "128k",
+            audio_br,
             "-movflags",
             "+faststart",
         ])
@@ -395,8 +436,14 @@ pub async fn transcode(
     probe(ffprobe_bin, output).await
 }
 
-pub fn validate_for_platform(platform: &str, meta: &VideoMeta) -> Option<String> {
+pub fn validate_for_platform(platform: &str, meta: &VideoMeta, landscape: bool) -> Option<String> {
+    if landscape && platform != "youtube" {
+        return Some(format!(
+            "{platform}: video 16:9 (landscape) hanya didukung untuk YouTube"
+        ));
+    }
     let (max_dur, max_bytes): (f64, i64) = match platform {
+        "youtube" if landscape => (43200.0, 256 * 1024 * 1024 * 1024),
         "youtube" => (180.0, 256 * 1024 * 1024 * 1024),
         "tiktok" => (600.0, 4 * 1024 * 1024 * 1024),
         "instagram" => (90.0, 1024 * 1024 * 1024),

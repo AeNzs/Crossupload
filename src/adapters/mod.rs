@@ -23,6 +23,7 @@ pub struct PublishInput {
     pub visibility: Option<String>,
     pub custom_thumb_path: Option<PathBuf>,
     pub custom_thumb_url: Option<String>,
+    pub is_landscape: bool,
 }
 
 pub struct PublishResult {

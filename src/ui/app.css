@@ -574,6 +574,10 @@ input[type="reset"] {
   aspect-ratio: 9 / 16;
   object-fit: contain;
 }
+.video-preview.landscape video {
+  aspect-ratio: 16 / 9;
+  max-height: 220px;
+}
 .video-meta-bar {
   display: flex;
   align-items: center;
@@ -609,6 +613,11 @@ input[type="reset"] {
   border: 1px solid var(--border);
   background: var(--muted);
   flex-shrink: 0;
+}
+.thumb-preview-img.landscape {
+  width: 96px;
+  height: 54px;
+  aspect-ratio: 16 / 9;
 }
 .thumb-actions {
   display: flex;
@@ -720,6 +729,13 @@ input[type="reset"] {
   border-style: dashed;
   border-color: var(--border);
   background: transparent;
+}
+.plat-card.disabled-plat {
+  opacity: 0.48;
+  border-style: dashed;
+  border-color: var(--line);
+  background: transparent;
+  cursor: not-allowed;
 }
 
 .plat-badge {

@@ -401,10 +401,32 @@
     if (ui.batchVideoIds.length > 0) {
       return ui.batchVideoIds
         .map((id) => ui.state.videos.find((v) => v.id === id))
-        .filter(Boolean);
+        .filter((v) => v && !isLandscapeVideo(v));
     }
     const sel = ui.state.videos.find((v) => v.id === ui.selectedVideoId);
     return sel ? [sel] : [];
+  }
+
+  function isLandscapeVideo(v) {
+    if (!v) return false;
+    if (typeof v.isLandscape === "boolean") return v.isLandscape;
+    return Number(v.width) > 0 && Number(v.height) > 0 && Number(v.width) > Number(v.height);
+  }
+
+  function applyLandscapeConstraints(vid) {
+    if (!isLandscapeVideo(vid) || !ui.state) return;
+    ui.batchVideoIds = [];
+    if (ui.scheduleMode === "spacing") ui.scheduleMode = "now";
+    const ytIds = new Set(ui.state.accounts.filter((a) => a.platform === "youtube").map((a) => a.id));
+    for (const id of [...ui.pickedAccounts]) {
+      if (!ytIds.has(id)) ui.pickedAccounts.delete(id);
+    }
+    if (ui.pickedAccounts.size === 0 && ytIds.size > 0) {
+      ui.pickedAccounts.add([...ytIds][0]);
+    }
+    if (ui.contentTab !== "default" && ui.contentTab !== "youtube") {
+      ui.contentTab = "default";
+    }
   }
 
   function computePlannedSchedules(activeVideos) {
@@ -698,8 +720,21 @@
   function renderUpload(root) {
     const st = ui.state;
     const selVid = st.videos.find((v) => v.id === ui.selectedVideoId) || null;
-    const activeVideos = getActiveVideos();
+    ui.batchVideoIds = ui.batchVideoIds.filter((id) => {
+      const v = st.videos.find((x) => x.id === id);
+      return v && !isLandscapeVideo(v);
+    });
     const isBatch = ui.batchVideoIds.length > 0;
+    const landscapeMode = !isBatch && isLandscapeVideo(selVid);
+    if (landscapeMode) {
+      const ytIds = new Set(st.accounts.filter((a) => a.platform === "youtube").map((a) => a.id));
+      for (const id of [...ui.pickedAccounts]) {
+        if (!ytIds.has(id)) ui.pickedAccounts.delete(id);
+      }
+      if (ui.scheduleMode === "spacing") ui.scheduleMode = "now";
+    }
+    const activeVideos = getActiveVideos();
+    const verticalVideos = st.videos.filter((v) => !isLandscapeVideo(v));
     const selPlats = PLATFORMS.filter((p) =>
       st.accounts.some((a) => a.platform === p && ui.pickedAccounts.has(a.id))
     );
@@ -710,9 +745,11 @@
     const durWarnings = [];
     for (const vid of activeVideos) {
       if (vid && vid.durationSec != null) {
+        const isLand = isLandscapeVideo(vid);
         for (const p of selPlats) {
-          if (vid.durationSec > SPECS[p].maxDur) {
-            durWarnings.push(`${vid.name} -> ${SPECS[p].label}: durasi (${fmtDur(vid.durationSec)}) melebihi batas ${SPECS[p].maxDur} dtk.`);
+          const maxDur = p === "youtube" && isLand ? 43200 : SPECS[p].maxDur;
+          if (vid.durationSec > maxDur) {
+            durWarnings.push(`${vid.name} -> ${SPECS[p].label}: durasi (${fmtDur(vid.durationSec)}) melebihi batas ${maxDur} dtk.`);
           }
         }
       }
@@ -762,7 +799,7 @@
             <input id="file-input" type="file" accept="video/*" multiple class="sr-only" />
             <button type="button" id="dropzone" class="dropzone" ${ui.uploadProgress !== null ? "disabled" : ""}>
               <span style="display:block; font-weight:700;">Tarik dan lepas satu atau banyak file video ke sini, atau klik untuk memilih</span>
-              <span class="mut" style="display:block; font-size:0.8rem; margin-top:4px;">Smart transcode: remux cepat bila sudah 1080x1920 H.264/AAC, di-cache 1x untuk semua platform</span>
+              <span class="mut" style="display:block; font-size:0.8rem; margin-top:4px;">Smart transcode: 9:16 multi-platform atau 16:9 khusus 1 konten YouTube, otomatis di-cache</span>
 
               ${ui.uploadProgress !== null ? `
                 <div style="margin-top:14px; text-align:left;">
@@ -778,8 +815,8 @@
             </button>
 
             ${selVid ? `
-              <div class="video-preview">
-                <video controls preload="metadata" width="540" height="960" poster="${esc(thumbUrl(selVid.id, selVid.thumbKey))}" src="/api/videos/${esc(selVid.id)}/stream"></video>
+              <div class="video-preview ${landscapeMode ? "landscape" : ""}">
+                <video controls preload="metadata" width="${landscapeMode ? "960" : "540"}" height="${landscapeMode ? "540" : "960"}" poster="${esc(thumbUrl(selVid.id, selVid.thumbKey))}" src="/api/videos/${esc(selVid.id)}/stream"></video>
                 <div class="video-meta-bar">
                   <div style="min-width:0;">
                     <div class="truncate" style="font-weight:600;">${esc(selVid.name)}</div>
@@ -787,9 +824,9 @@
                       ${fmtDur(selVid.durationSec)} · ${selVid.width && selVid.height ? `${selVid.width}x${selVid.height} · ` : ""}${fmtBytes(selVid.sizeBytes)}
                     </div>
                   </div>
-                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; flex-wrap:wrap; justify-content:flex-end;">
+                    <span class="badge ${landscapeMode ? "badge-warn" : ""}">${landscapeMode ? "16:9 · YouTube" : "9:16"}</span>
                     ${selVid.cachedReady ? `<span class="badge badge-ok">Cache siap</span>` : ""}
-                    <span class="badge">Aktif</span>
                   </div>
                 </div>
               </div>
@@ -797,14 +834,16 @@
               <div class="thumb-editor">
                 <input id="thumb-file-input" type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" />
                 <div class="thumb-editor-row">
-                  <img class="thumb-preview-img" width="54" height="72" src="${esc(thumbUrl(selVid.id, selVid.thumbKey))}" alt="Pratinjau thumbnail video" onerror="this.style.visibility='hidden'" />
+                  <img class="thumb-preview-img ${landscapeMode ? "landscape" : ""}" width="${landscapeMode ? "96" : "54"}" height="${landscapeMode ? "54" : "72"}" src="${esc(thumbUrl(selVid.id, selVid.thumbKey))}" alt="Pratinjau thumbnail video" onerror="this.style.visibility='hidden'" />
                   <div style="min-width:0; flex:1;">
                     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                       <strong style="font-size:0.85rem;">Thumbnail kustom</strong>
                       <span class="badge ${selVid.thumbCustom ? "badge-ok" : ""}">${selVid.thumbCustom ? "Kustom" : "Otomatis"}</span>
                     </div>
                     <div class="mut" style="font-size:0.75rem; margin-top:4px;">
-                      JPG, PNG, atau WEBP (maks 2 MB setelah kompresi). Diterapkan ke YouTube, Facebook, dan Instagram HTTPS.
+                      ${landscapeMode
+                        ? "Rasio 16:9 disarankan 1280x720 (JPG, PNG, atau WEBP, maks 2 MB) untuk YouTube."
+                        : "JPG, PNG, atau WEBP (maks 2 MB setelah kompresi). Diterapkan ke YouTube, Facebook, dan Instagram HTTPS."}
                     </div>
                   </div>
                 </div>
@@ -822,9 +861,9 @@
             <div class="lib-section">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
                 <h3 class="lib-heading" style="margin:0;">Pustaka video (<span class="mono">${st.videos.length}</span>)</h3>
-                ${st.videos.length > 1 ? `
+                ${verticalVideos.length > 1 ? `
                   <button type="button" id="btn-batch-all" class="btn btn-ghost btn-sm">
-                    ${isBatch && ui.batchVideoIds.length === st.videos.length ? "Kosongkan batch" : isBatch ? `Batch (${ui.batchVideoIds.length})` : "Pilih semua batch"}
+                    ${isBatch && ui.batchVideoIds.length === verticalVideos.length ? "Kosongkan batch" : isBatch ? `Batch (${ui.batchVideoIds.length})` : "Pilih semua batch"}
                   </button>
                 ` : ""}
               </div>
@@ -834,17 +873,18 @@
                 <ul class="lib-list">
                   ${st.videos.map((v) => {
                     const active = v.id === ui.selectedVideoId;
-                    const inBatch = ui.batchVideoIds.includes(v.id);
+                    const vLand = isLandscapeVideo(v);
+                    const inBatch = !vLand && ui.batchVideoIds.includes(v.id);
                     return `
                       <li class="lib-row">
-                        <button type="button" class="lib-check" data-toggle-batch="${esc(v.id)}" aria-pressed="${inBatch}" aria-label="${inBatch ? "Keluarkan dari batch" : "Tambahkan ke batch"}: ${esc(v.name)}">
-                          <span class="check-box" style="${inBatch ? "background:var(--primary);border-color:var(--primary);color:var(--primary-fg);" : ""}" aria-hidden="true">${inBatch ? "✓" : ""}</span>
+                        <button type="button" class="lib-check" data-toggle-batch="${esc(v.id)}" ${vLand ? "disabled" : ""} aria-pressed="${inBatch}" title="${vLand ? "Video 16:9 hanya 1 konten khusus YouTube" : "Tambahkan ke antrean batch"}" aria-label="${vLand ? "Video 16:9 tidak dapat digabung ke batch" : (inBatch ? "Keluarkan dari batch" : "Tambahkan ke batch") + ": " + esc(v.name)}">
+                          <span class="check-box" style="${inBatch ? "background:var(--primary);border-color:var(--primary);color:var(--primary-fg);" : vLand ? "opacity:0.35;" : ""}" aria-hidden="true">${inBatch ? "✓" : vLand ? "-" : ""}</span>
                         </button>
                         <button type="button" class="lib-select-btn" data-select-video="${esc(v.id)}" aria-pressed="${active}">
                           <img class="thumb-sm" width="40" height="54" src="${esc(thumbUrl(v.id, v.thumbKey))}" alt="" onerror="this.style.visibility='hidden'" />
                           <span style="min-width:0; display:block;">
                             <span class="truncate" style="display:block; font-size:0.85rem; font-weight:600;">${esc(v.name)}</span>
-                            <span class="mut mono" style="display:block; font-size:0.73rem;">${fmtDur(v.durationSec)} · ${fmtBytes(v.sizeBytes)}${v.thumbCustom ? " · Thumb kustom" : ""}</span>
+                            <span class="mut mono" style="display:block; font-size:0.73rem;">${vLand ? "16:9 · " : ""}${fmtDur(v.durationSec)} · ${fmtBytes(v.sizeBytes)}${v.thumbCustom ? " · Thumb" : ""}</span>
                           </span>
                         </button>
                         <button type="button" class="btn btn-ghost btn-sm" data-del-video="${esc(v.id)}" data-del-name="${esc(v.name)}" aria-label="Hapus video ${esc(v.name)}">Hapus</button>
@@ -862,7 +902,9 @@
             <p class="stage-sub">
               ${isBatch
                 ? `Mode Batch aktif (${activeVideos.length} video): atur judul tiap video di daftar batch, lalu caption, visibilitas, dan hashtag berlaku untuk seluruh batch.`
-                : "Atur judul, caption, dan visibilitas umum, atau sesuaikan khusus per platform."}
+                : landscapeMode
+                  ? "Video 16:9 terdeteksi: mode 1 konten khusus YouTube standar (tanpa tag #Shorts otomatis, batas durasi hingga 12 jam)."
+                  : "Atur judul, caption, dan visibilitas umum, atau sesuaikan khusus per platform."}
             </p>
           </div>
 
@@ -1028,12 +1070,14 @@
               <div>
                 <h2 id="stage-dest-title" class="stage-heading"><span class="stage-idx" aria-hidden="true">03</span> Akun tujuan</h2>
                 <p class="stage-sub">
-                  ${st.accounts.length > 0
-                    ? "Pilih akun platform untuk pengiriman serentak."
-                    : "Belum ada akun terhubung. Tambahkan lewat tombol Kredensial di pojok kanan atas."}
+                  ${st.accounts.length === 0
+                    ? "Belum ada akun terhubung. Tambahkan lewat tombol Kredensial di pojok kanan atas."
+                    : landscapeMode
+                      ? "Video 16:9 hanya dapat dikirim ke 1 platform (YouTube)."
+                      : "Pilih akun platform untuk pengiriman serentak."}
                 </p>
               </div>
-              ${st.accounts.length > 0 ? `
+              ${st.accounts.length > 0 && !landscapeMode ? `
                 <button type="button" id="btn-toggle-all" class="btn btn-ghost btn-sm">
                   ${ui.pickedAccounts.size === st.accounts.length ? "Batalkan" : "Pilih semua"}
                 </button>
@@ -1044,27 +1088,33 @@
               ${PLATFORMS.map((pl) => {
                 const sp = SPECS[pl];
                 const accs = st.accounts.filter((a) => a.platform === pl);
+                const blockedBy16x9 = landscapeMode && pl !== "youtube";
                 if (accs.length === 0) {
                   return `
-                    <div class="plat-card empty">
+                    <div class="plat-card ${blockedBy16x9 ? "disabled-plat" : "empty"}">
                       <div style="display:flex; align-items:center; gap:10px;">
                         <span class="plat-badge">${platformSvg(pl)}</span>
                         <div>
                           <div style="font-size:0.85rem; font-weight:600;">${sp.label}</div>
-                          <div class="mut" style="font-size:0.75rem;">Belum terhubung</div>
+                          <div class="mut" style="font-size:0.75rem;">${blockedBy16x9 ? "Khusus video 9:16" : "Belum terhubung"}</div>
                         </div>
                       </div>
                     </div>`;
                 }
                 return accs.map((a) => {
-                  const sel = ui.pickedAccounts.has(a.id);
+                  const sel = !blockedBy16x9 && ui.pickedAccounts.has(a.id);
+                  const platSub = blockedBy16x9
+                    ? "Khusus video 9:16"
+                    : pl === "youtube" && landscapeMode
+                      ? "YouTube 16:9 · maks 12 jam"
+                      : `${sp.label} · maks ${sp.maxDur} dtk`;
                   return `
-                    <button type="button" class="plat-card ${sel ? "selected" : ""}" data-toggle-acc="${esc(a.id)}" aria-pressed="${sel}">
+                    <button type="button" class="plat-card ${blockedBy16x9 ? "disabled-plat" : sel ? "selected" : ""}" data-toggle-acc="${esc(a.id)}" ${blockedBy16x9 ? "disabled" : ""} aria-pressed="${sel}">
                       <span style="display:flex; align-items:center; gap:10px; min-width:0;">
                         <span class="plat-badge">${platformSvg(pl)}</span>
                         <span style="min-width:0; display:block;">
                           <span class="truncate" style="display:block; font-size:0.85rem; font-weight:600;">${esc(a.displayName || a.externalId)}</span>
-                          <span class="mut mono" style="display:block; font-size:0.73rem;">${sp.label} · maks ${sp.maxDur} dtk</span>
+                          <span class="mut mono" style="display:block; font-size:0.73rem;">${platSub}</span>
                         </span>
                       </span>
                       <span class="check-box" aria-hidden="true">${sel ? "✓" : ""}</span>
@@ -1091,7 +1141,7 @@
               <button type="button" class="tab-chip ${ui.scheduleMode === "now" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "now"}" data-sched-mode="now">Sekarang</button>
               <button type="button" class="tab-chip ${ui.scheduleMode === "later" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "later"}" data-sched-mode="later">Jadwal</button>
               <button type="button" class="tab-chip ${ui.scheduleMode === "slot" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "slot"}" data-sched-mode="slot">Slot otomatis</button>
-              <button type="button" class="tab-chip ${ui.scheduleMode === "spacing" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "spacing"}" data-sched-mode="spacing">Auto-Spacing</button>
+              ${!landscapeMode ? `<button type="button" class="tab-chip ${ui.scheduleMode === "spacing" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "spacing"}" data-sched-mode="spacing">Auto-Spacing</button>` : ""}
             </div>
 
             ${ui.scheduleMode === "later" ? `
@@ -1209,11 +1259,12 @@
     const batchAllBtn = document.getElementById("btn-batch-all");
     if (batchAllBtn) {
       batchAllBtn.onclick = () => {
-        if (ui.batchVideoIds.length === ui.state.videos.length) {
+        const verts = ui.state.videos.filter((v) => !isLandscapeVideo(v));
+        if (ui.batchVideoIds.length === verts.length) {
           ui.batchVideoIds = [];
         } else {
-          ui.batchVideoIds = ui.state.videos.map((v) => v.id);
-          ui.state.videos.forEach((v) => {
+          ui.batchVideoIds = verts.map((v) => v.id);
+          verts.forEach((v) => {
             if (!ui.batchTitles[v.id]) ui.batchTitles[v.id] = cleanTitleFromFilename(v.name);
           });
         }
@@ -1232,12 +1283,16 @@
     document.querySelectorAll("[data-toggle-batch]").forEach((btn) => {
       btn.onclick = () => {
         const id = btn.getAttribute("data-toggle-batch");
+        const v = ui.state.videos.find((x) => x.id === id);
+        if (v && isLandscapeVideo(v)) {
+          notify("bad", "Video 16:9 hanya dapat dikirim 1 konten khusus YouTube (tidak masuk batch)");
+          return;
+        }
         const idx = ui.batchVideoIds.indexOf(id);
         if (idx >= 0) {
           ui.batchVideoIds.splice(idx, 1);
         } else {
           ui.batchVideoIds.push(id);
-          const v = ui.state.videos.find((x) => x.id === id);
           if (v && !ui.batchTitles[id]) ui.batchTitles[id] = cleanTitleFromFilename(v.name);
         }
         render();
@@ -1270,6 +1325,10 @@
     document.querySelectorAll("[data-select-video]").forEach((el) => {
       el.onclick = () => {
         ui.selectedVideoId = el.getAttribute("data-select-video");
+        const v = ui.state.videos.find((x) => x.id === ui.selectedVideoId);
+        if (v && isLandscapeVideo(v)) {
+          applyLandscapeConstraints(v);
+        }
         render();
       };
     });
@@ -1651,20 +1710,37 @@
 
     if (uploaded.length > 0) {
       ui.selectedVideoId = uploaded[0].id;
-      if (total > 1) {
-        for (const v of uploaded) {
+      const landUploaded = uploaded.filter((v) => isLandscapeVideo(v));
+      const vertUploaded = uploaded.filter((v) => !isLandscapeVideo(v));
+
+      if (total === 1 && landUploaded.length === 1) {
+        applyLandscapeConstraints(landUploaded[0]);
+      } else if (total > 1) {
+        for (const v of vertUploaded) {
           if (!ui.batchVideoIds.includes(v.id)) ui.batchVideoIds.push(v.id);
           if (!ui.batchTitles[v.id]) ui.batchTitles[v.id] = cleanTitleFromFilename(v.name);
         }
-        if (ui.scheduleMode === "now") {
+        if (vertUploaded.length > 0 && ui.scheduleMode === "now") {
           ui.scheduleMode = (ui.state?.slots?.length || 0) > 0 ? "slot" : "spacing";
           if (!ui.spacingStart) ui.spacingStart = defaultSpacingStart();
         }
+        if (vertUploaded.length === 0 && landUploaded.length > 0) {
+          applyLandscapeConstraints(landUploaded[0]);
+        }
       }
+
       if (failures.length === 0) {
-        notify("ok", uploaded.length === 1
-          ? `Video "${uploaded[0].name}" berhasil diunggah`
-          : `${uploaded.length} video berhasil diunggah dan masuk ke antrean Batch`);
+        if (uploaded.length === 1 && landUploaded.length === 1) {
+          notify("ok", `Video 16:9 "${uploaded[0].name}" diunggah (mode 1 konten khusus YouTube)`);
+        } else if (uploaded.length === 1) {
+          notify("ok", `Video "${uploaded[0].name}" berhasil diunggah`);
+        } else if (landUploaded.length > 0 && vertUploaded.length > 0) {
+          notify("ok", `${vertUploaded.length} video 9:16 masuk Batch. ${landUploaded.length} video 16:9 disimpan di Pustaka (khusus 1 konten YouTube).`);
+        } else if (landUploaded.length > 0) {
+          notify("ok", `${landUploaded.length} video 16:9 disimpan di Pustaka. Pilih 1 video per publikasi khusus YouTube.`);
+        } else {
+          notify("ok", `${uploaded.length} video berhasil diunggah dan masuk ke antrean Batch`);
+        }
       } else {
         notify("bad", `${uploaded.length} berhasil, ${failures.length} gagal (${failures[0]})`);
       }

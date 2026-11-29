@@ -1,6 +1,9 @@
 use crate::adapters::{self, PublishInput};
 use crate::db::{ClaimedJob, Database, PublishedJobRef, TokenSet};
-use crate::media::{cache_path_for, provider_for_platform, smart_prepare_video, validate_for_platform};
+use crate::media::{
+    cache_path_for, is_landscape_dims, provider_for_platform, smart_prepare_video,
+    validate_for_platform,
+};
 use chrono::{DateTime, Duration, Utc};
 use reqwest::Client;
 use serde::Serialize;
@@ -121,8 +124,9 @@ async fn execute_job(db: &Database, client: &Client, job: &ClaimedJob) -> Result
         let _ = db.update_account_tokens(&account.id, &tokens);
     }
 
+    let is_landscape = is_landscape_dims(video.width, video.height);
     let src_path = db.cfg.data_dir.join("uploads").join(&video.storage_key);
-    let cache_path = cache_path_for(&db.cfg.data_dir, &video.id);
+    let cache_path = cache_path_for(&db.cfg.data_dir, &video.id, is_landscape);
     let tmp_path = db
         .cfg
         .data_dir
@@ -135,6 +139,7 @@ async fn execute_job(db: &Database, client: &Client, job: &ClaimedJob) -> Result
         &src_path,
         &cache_path,
         &tmp_path,
+        is_landscape,
     )
     .await
     .map_err(|e| {
@@ -142,13 +147,14 @@ async fn execute_job(db: &Database, client: &Client, job: &ClaimedJob) -> Result
         JobError::Permanent(e.to_string())
     })?;
     println!(
-        "[worker] [{}] smart-transcode ({}) {}",
+        "[worker] [{}] smart-transcode ({}, {}) {}",
         job.job_id,
         mode.as_str(),
+        if is_landscape { "16:9" } else { "9:16" },
         video.name
     );
 
-    if let Some(bad) = validate_for_platform(&job.platform, &meta) {
+    if let Some(bad) = validate_for_platform(&job.platform, &meta, is_landscape) {
         return Err(JobError::Permanent(bad));
     }
 
@@ -182,6 +188,7 @@ async fn execute_job(db: &Database, client: &Client, job: &ClaimedJob) -> Result
         visibility: job.visibility.clone(),
         custom_thumb_path,
         custom_thumb_url,
+        is_landscape,
     };
 
     let res = adapters::publish(

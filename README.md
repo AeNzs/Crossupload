@@ -1,8 +1,8 @@
 # CrossUpload
 
-Aplikasi web *single-binary* berbasis Rust untuk mengunggah satu video sekali lalu mempublikasikan atau menjadwalkannya secara otomatis ke YouTube Shorts, TikTok, Instagram Reels, dan Facebook Reels.
+Aplikasi web *single-binary* berbasis Rust untuk mengunggah video sekali lalu mempublikasikan atau menjadwalkannya secara otomatis ke YouTube (Shorts 9:16 maupun video standar 16:9), TikTok, Instagram Reels, dan Facebook Reels.
 
-Seluruh komponen (server web `Axum`, worker penjadwal latar belakang `Tokio`, database `SQLite` terintegrasi, enkripsi kredensial `AES-256-GCM`, serta antarmuka web) dikemas menjadi satu file executable ringan (~7 MB) tanpa memerlukan Node.js, Python, Docker, atau Redis.
+Seluruh komponen (server web `Axum`, worker penjadwal latar belakang `Tokio`, database `SQLite` terintegrasi, enkripsi kredensial `AES-256-GCM`, serta antarmuka web) dikemas menjadi satu file executable ringan (~7,5 MB) tanpa memerlukan Node.js, Python, Docker, atau Redis.
 
 ---
 
@@ -22,10 +22,16 @@ Seluruh komponen (server web `Axum`, worker penjadwal latar belakang `Tokio`, da
 ## Fitur utama
 
 - Satu file executable mandiri menjalankan antarmuka web sekaligus worker penjadwal di latar belakang.
-- Halaman Upload (`/`) menyediakan area unggah video *drag and drop*, pemutar pratinjau (`HTTP 206 Range`), ekstraksi thumbnail otomatis, pilihan akun tujuan dengan peringatan dini batas durasi, kustomisasi judul dan caption per platform beserta penghitung karakter, preset hashtag tersimpan, serta pilihan jadwal cepat.
-- Halaman Antrean (`/queue`) memperbarui status pengiriman setiap 5 detik, menyediakan filter status, menampilkan penjelasan error yang jelas beserta tombol ulangi atau batalkan, dan menautkan hasil video yang sudah terbit.
-- Panel Kredensial pada tombol ikon kunci di pojok kanan atas menyimpan Client ID dan Client Secret secara terenkripsi (`AES-256-GCM`) di SQLite tanpa perlu mengedit `.env` berulang kali, menyembunyikan nilai rahasia di browser (hanya menampilkan 4 karakter terakhir), serta menyediakan tombol salin Redirect URI dan tes koneksi.
-- Worker otomatis menormalisasi video ke format vertikal `1080x1920` (9:16, MP4 H.264/AAC) memakai FFmpeg sebelum mengirimkannya ke tiap platform.
+- Studio Publikasi 3 partisi (`/`):
+  - Partisi kiri (`01 Sumber video`): unggah tunggal maupun *batch* banyak video sekaligus (*drag and drop*), pemutar pratinjau (`HTTP 206 Range`), thumbnail otomatis dan **Thumbnail Kustom** (kompresi otomatis <= 2 MB untuk YouTube, cover HTTPS Instagram, dan Facebook), serta pustaka video tersimpan.
+  - Partisi tengah (`02 Konten, visibilitas, dan override`): editor antrean batch dengan judul per video, judul dan caption default, **Custom Visibilitas** global maupun per platform (Publik, Tidak publik, Privat, Draft Inbox TikTok, Draft Meta, Feed & Reels / Hanya Reels), override per platform, serta preset hashtag tersimpan.
+  - Partisi kanan (`03 Akun tujuan` + `04 Waktu publikasi`): pilih akun multi-platform dengan peringatan dini batas durasi, mode pengiriman **Sekarang**, **Jadwal**, **Slot otomatis**, dan **Auto-Spacing** (jarak 3 jam hingga 1 minggu antar video batch).
+- Deteksi otomatis video **16:9 (landscape) khusus YouTube**: saat video 16:9 diunggah atau dipilih, studio otomatis masuk mode 1 konten khusus YouTube standar (batas durasi hingga 12 jam, tanpa tag `#Shorts` otomatis, pratinjau video dan thumbnail 16:9, serta platform non-YouTube dinonaktifkan).
+- **Smart Transcode + Cache 1x**: jika sumber sudah sesuai (MP4/MOV H.264 `yuv420p` + AAC tanpa rotasi), FFmpeg menjalankan *remux* cepat (`-c copy +faststart`) tanpa re-encode. Hasil 9:16 (`1080x1920`) maupun 16:9 (`1920x1080`) di-cache sekali per video di `data/cache/` dan dipakai ulang untuk semua platform.
+- Halaman Antrean (`/queue`): memperbarui status pengiriman setiap 5 detik, menampilkan badge visibilitas, filter status, penjelasan error beserta tombol ulangi atau batalkan, dan tautan hasil postingan terbit.
+- Halaman Kalender (`/calendar`): kalender publikasi bulanan interaktif, ubah jadwal langsung dari detail tanggal, serta manajer **Slot Jadwal Otomatis** harian/mingguan lengkap dengan pratinjau 5 slot kosong berikutnya.
+- Halaman Performa (`/analytics`): memantau jumlah tayangan, suka, komentar, dan bagikan dari video yang sudah terbit di YouTube, TikTok, Instagram, dan Facebook dengan cache lokal SQLite, filter platform, dan pengurutan.
+- Panel Kredensial (ikon kunci di header) menyimpan Client ID, Client Secret, dan token OAuth terenkripsi (`AES-256-GCM`) di SQLite tanpa mengedit `.env` berulang kali, dilengkapi tombol salin Redirect URI, tautan legal publik (`/terms`, `/privacy`, `/data-deletion`), verifikasi domain TikTok (`tiktok*.txt`), serta tes koneksi.
 - Seluruh tabel database sudah mengikat data ke kolom `user_id` sehingga siap dikembangkan ke mode multi-pengguna.
 
 ---
@@ -176,11 +182,12 @@ Anda tidak perlu menulis kredensial API ke `.env`. Setelah masuk ke studio web:
 
 ## Cara penggunaan
 
-1. Buka menu Upload, tarik file video (`.mp4`, `.mov`, `.webm`, `.mkv`) ke area unggah, atau pilih video yang sudah ada di daftar pustaka sebelah kiri.
-2. Klik akun platform yang ingin dituju (bisa lebih dari satu akun sekaligus). Peringatan otomatis muncul jika durasi video melebihi batas durasi platform terpilih.
-3. Isi judul, caption, dan hashtag pada tab default. Jika platform tertentu membutuhkan teks berbeda, buka tab platform tersebut untuk menulis override khusus, atau simpan kumpulan hashtag ke dalam preset agar mudah dipakai ulang.
-4. Pilih Kirim Sekarang untuk langsung memproses antrean, atau pilih Jadwalkan untuk menentukan waktu terbit berikutnya.
-5. Buka menu Antrean untuk memantau progres konversi dan unggah, membuka tautan postingan yang sudah terbit, atau mengulangi pengiriman yang gagal.
+1. **01 Sumber video (partisi kiri)**: buka menu `Upload`, tarik satu atau banyak file video (`.mp4`, `.mov`, `.webm`, `.mkv`) ke area unggah, atau pilih video dari pustaka. Anda dapat mengunggah **Thumbnail Kustom** (JPG/PNG/WEBP) atau mencentang beberapa video vertikal 9:16 untuk membuat antrean Batch. Video berasio **16:9** otomatis terdeteksi sebagai mode 1 konten khusus YouTube standar.
+2. **02 Konten, visibilitas, dan override (partisi tengah)**: isi judul (atau judul tiap video pada mode Batch), caption, visibilitas default (`Publik`, `Tidak publik / Teman`, `Privat`, atau `Draft / Inbox`), serta hashtag dan preset. Gunakan tab platform untuk mengatur teks atau visibilitas khusus per platform.
+3. **03 Akun tujuan dan 04 Waktu publikasi (partisi kanan)**: pilih satu atau beberapa akun tujuan, lalu pilih mode pengiriman (`Sekarang`, `Jadwal`, `Slot otomatis`, atau `Auto-Spacing` untuk memberi jeda antar video batch). Klik tombol **Publikasikan** / **Jadwalkan**.
+4. **Antrean (`/queue`)**: pantau progres smart transcode dan pengiriman, buka tautan video yang terbit, atau klik **Ulangi** / **Batalkan** bila diperlukan.
+5. **Kalender (`/calendar`)**: atur jam **Slot Jadwal Otomatis** (misalnya setiap hari 12:00 dan 19:00), lihat distribusi publikasi bulanan, dan ubah jadwal langsung dari tanggal tertentu.
+6. **Performa (`/analytics`)**: klik **Perbarui semua metrik** atau tombol **Cek** per video untuk melihat jumlah tayangan, suka, komentar, dan bagikan dari setiap platform.
 
 ---
 
@@ -195,9 +202,12 @@ Anda tidak perlu menulis kredensial API ke `.env`. Setelah masuk ke studio web:
 | `APP_PASSWORD` | Ya | (kosong) | Password login ke dashboard web. |
 | `AUTH_SECRET` | Ya | (kosong) | Kunci rahasia HMAC-SHA256 untuk menandatangani cookie sesi dan state OAuth. |
 | `TOKEN_ENCRYPTION_KEY` | Ya | (kosong) | Kunci enkripsi AES-256-GCM (wajib tepat 64 karakter hex / 32 byte). |
-| `YOUTUBE_PRIVACY` | Tidak | `private` | Privasi upload YouTube (`private`, `unlisted`, atau `public` setelah lolos audit). |
-| `TIKTOK_PRIVACY` | Tidak | `SELF_ONLY` | Privasi upload TikTok (`SELF_ONLY`, `MUTUAL_FOLLOW_FRIENDS`, atau `PUBLIC_TO_EVERYONE` setelah lolos audit). |
-| `DATA_DIR` | Tidak | `./data` | Folder penyimpanan database, file video sumber, dan thumbnail. |
+| `YOUTUBE_PRIVACY` | Tidak | `private` | Privasi bawaan upload YouTube (`private`, `unlisted`, atau `public`; dapat ditimpa per postingan di UI). |
+| `TIKTOK_PRIVACY` | Tidak | `SELF_ONLY` | Privasi bawaan upload TikTok (`SELF_ONLY`, `MUTUAL_FOLLOW_FRIENDS`, `FOLLOWER_OF_CREATOR`, `PUBLIC_TO_EVERYONE`, atau `DRAFT`; dapat ditimpa per postingan di UI). |
+| `TIKTOK_EXTRA_SCOPES` | Tidak | (kosong) | Scope tambahan OAuth TikTok dipisahkan koma (isi `video.list` bila Display API aktif untuk membaca metrik di tab Performa). |
+| `TIKTOK_SITE_VERIFICATION` | Tidak | (kosong) | Isi teks verifikasi domain TikTok (atau letakkan file `tiktok*.txt` langsung di `data/public/`). |
+| `CONTACT_EMAIL` | Tidak | Dari `ALLOWED_EMAIL` | Email kontak yang ditampilkan pada halaman publik `/terms`, `/privacy`, dan `/data-deletion`. |
+| `DATA_DIR` | Tidak | `./data` | Folder penyimpanan database, video sumber, cache transcode, thumbnail, dan file publik. |
 | `DATABASE_URL` | Tidak | `./data/crossupload.db` | Path file database SQLite. |
 | `FFMPEG_PATH` | Tidak | `ffmpeg` | Path lengkap ke binary `ffmpeg` bila belum terdaftar di `PATH` sistem. |
 | `FFPROBE_PATH` | Tidak | `ffprobe` | Path lengkap ke binary `ffprobe` bila belum terdaftar di `PATH` sistem. |

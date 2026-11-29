@@ -159,7 +159,8 @@ pub async fn publish(
         .or_else(|| input.caption.as_deref().filter(|s| !s.is_empty()))
         .unwrap_or("Video");
     let title: String = raw_title.chars().take(100).collect();
-    let desc: String = build_caption(input.caption.as_deref(), &input.hashtags, &["Shorts"])
+    let extra_tags: &[&str] = if input.is_landscape { &[] } else { &["Shorts"] };
+    let desc: String = build_caption(input.caption.as_deref(), &input.hashtags, extra_tags)
         .chars()
         .take(4900)
         .collect();
