@@ -2,6 +2,7 @@
 name = "crossupload"
 version = "2.0.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "Single-binary multi-platform video cross-uploader (YouTube, TikTok, Instagram, Facebook)"
 
 [dependencies]

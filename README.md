@@ -15,6 +15,7 @@ Seluruh komponen (server web `Axum`, worker penjadwal latar belakang `Tokio`, da
 6. [Referensi konfigurasi `.env`](#referensi-konfigurasi-env)
 7. [Deploy di VPS Linux (`systemd`)](#deploy-di-vps-linux-systemd)
 8. [Troubleshooting](#troubleshooting)
+9. [Lisensi](#lisensi)
 
 ---
 
@@ -239,3 +240,14 @@ Karena aplikasi hanya berupa satu binary mandiri, pemasangan di VPS Linux cukup 
 - Pesan `Gagal menjalankan ffmpeg / ffprobe` saat mengunggah video: pastikan FFmpeg terpasang dan terminal sudah dibuka ulang, atau tulis path lengkap pada `FFMPEG_PATH` dan `FFPROBE_PATH` di `.env` (contoh: `FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe`).
 - Pesan `redirect_uri_mismatch` saat login OAuth: samakan alamat di bilah browser dengan `APP_URL` di `.env`, lalu pastikan Redirect URI dari panel Kredensial sudah tersimpan di portal developer platform tersebut.
 - Video terunggah sebagai Private atau Hanya Saya: sebelum aplikasi lolos proses *App Review* resmi Google dan TikTok, API platform membatasi unggahan ke mode privat. Setelah lolos audit, ubah `YOUTUBE_PRIVACY=public` dan `TIKTOK_PRIVACY=PUBLIC_TO_EVERYONE` di `.env`.
+
+---
+
+## Lisensi
+
+Proyek ini berlisensi ganda (*dual-licensed*) di bawah salah satu dari lisensi berikut sesuai pilihan Anda:
+
+- **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE) atau https://www.apache.org/licenses/LICENSE-2.0)
+- **MIT License** ([LICENSE-MIT](LICENSE-MIT) atau https://opensource.org/licenses/MIT)
+
+Setiap kontribusi yang dikirimkan secara sengaja untuk disertakan dalam proyek ini akan mengikuti ketentuan lisensi ganda Apache-2.0 / MIT tanpa syarat tambahan.

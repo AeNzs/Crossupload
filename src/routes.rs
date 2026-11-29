@@ -28,7 +28,6 @@ const INDEX_HTML: &str = include_str!("ui/index.html");
 const TERMS_HTML: &str = include_str!("ui/terms.html");
 const PRIVACY_HTML: &str = include_str!("ui/privacy.html");
 const DATA_DELETION_HTML: &str = include_str!("ui/data_deletion.html");
-const TIKTOK_VERIFY_BUNDLED: &str = include_str!("../tiktokdne5JcFUrem4EAHYhxvif6ySXXRCZdMZ.txt");
 const APP_CSS: &str = include_str!("ui/app.css");
 const APP_JS: &str = include_str!("ui/app.js");
 
@@ -70,10 +69,6 @@ pub fn build_router(ctx: AppContext) -> Router {
         .route(
             "/api/videos",
             post(api_upload_video).layer(DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/tiktokdne5JcFUrem4EAHYhxvif6ySXXRCZdMZ.txt",
-            get(serve_bundled_tiktok_verify),
         )
         .route("/api/videos/:id", delete(api_delete_video))
         .route(
@@ -157,14 +152,6 @@ async fn page_data_deletion(State(ctx): State<AppContext>) -> Response {
     render_legal(&ctx, DATA_DELETION_HTML)
 }
 
-async fn serve_bundled_tiktok_verify() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        TIKTOK_VERIFY_BUNDLED,
-    )
-        .into_response()
-}
-
 async fn serve_tiktok_verify(
     State(ctx): State<AppContext>,
     Path(filename): Path<String>,
@@ -177,10 +164,6 @@ async fn serve_tiktok_verify(
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-');
     if !safe_name {
         return StatusCode::NOT_FOUND.into_response();
-    }
-
-    if filename == "tiktokdne5JcFUrem4EAHYhxvif6ySXXRCZdMZ.txt" {
-        return serve_bundled_tiktok_verify().await;
     }
 
     let in_public = ctx.db.cfg.data_dir.join("public").join(&filename);
