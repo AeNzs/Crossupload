@@ -77,6 +77,7 @@ pub struct VideoView {
     pub storage_key: String,
     pub thumb_key: Option<String>,
     pub thumb_custom: bool,
+    pub cached_ready: bool,
     pub duration_sec: Option<i64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
@@ -130,6 +131,15 @@ pub struct PresetView {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ScheduleSlotView {
+    pub id: String,
+    pub day_of_week: i64,
+    pub time_hhmm: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PrivacyView {
     pub youtube: String,
     pub tiktok: String,
@@ -143,6 +153,7 @@ pub struct AppStateView {
     pub jobs: Vec<JobView>,
     pub credentials: HashMap<String, CredentialSummary>,
     pub presets: Vec<PresetView>,
+    pub slots: Vec<ScheduleSlotView>,
     pub privacy: PrivacyView,
     pub app_url: String,
 }
@@ -165,6 +176,26 @@ pub struct CreatePostsInput {
     pub visibility: Option<String>,
     pub hashtags: Option<Vec<String>>,
     pub schedule_at: Option<String>,
+    pub overrides: Option<HashMap<String, PlatformOverride>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchPostItem {
+    pub video_id: String,
+    pub title: Option<String>,
+    pub caption: Option<String>,
+    pub schedule_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBatchPostsInput {
+    pub items: Vec<BatchPostItem>,
+    pub account_ids: Vec<String>,
+    pub caption: Option<String>,
+    pub visibility: Option<String>,
+    pub hashtags: Option<Vec<String>>,
     pub overrides: Option<HashMap<String, PlatformOverride>>,
 }
 
@@ -363,6 +394,16 @@ impl Database {
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_presets_user ON hashtag_presets(user_id);
+
+            CREATE TABLE IF NOT EXISTS schedule_slots (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                day_of_week INTEGER NOT NULL,
+                time_hhmm TEXT NOT NULL,
+                label TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_slots_user ON schedule_slots(user_id);
             ",
         )?;
 
@@ -700,6 +741,7 @@ impl Database {
             storage_key: storage_key.to_string(),
             thumb_key: thumb_key.map(String::from),
             thumb_custom: false,
+            cached_ready: false,
             duration_sec: Some(duration_sec),
             width: Some(width),
             height: Some(height),
@@ -731,17 +773,21 @@ impl Database {
             "UPDATE videos SET thumb_key = ?1, thumb_custom = ?2 WHERE id = ?3 AND user_id = ?4",
             params![new_thumb_key, if is_custom { 1i64 } else { 0i64 }, video_id, user_id],
         )?;
+        let data_dir = self.cfg.data_dir.clone();
         let updated = tx.query_row(
             "SELECT id, original_name, storage_key, thumb_key, thumb_custom, duration_sec, width, height, size_bytes, created_at
              FROM videos WHERE id = ?1 AND user_id = ?2",
             params![video_id, user_id],
             |r| {
+                let vid: String = r.get(0)?;
+                let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
                 Ok(VideoView {
-                    id: r.get(0)?,
+                    id: vid,
                     name: r.get(1)?,
                     storage_key: r.get(2)?,
                     thumb_key: r.get(3)?,
                     thumb_custom: r.get::<_, i64>(4)? != 0,
+                    cached_ready,
                     duration_sec: r.get(5)?,
                     width: r.get(6)?,
                     height: r.get(7)?,
@@ -756,13 +802,17 @@ impl Database {
 
     pub fn get_video(&self, user_id: Option<&str>, video_id: &str) -> Result<Option<VideoView>> {
         let g = self.conn.lock().unwrap();
+        let data_dir = self.cfg.data_dir.clone();
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<VideoView> {
+            let vid: String = r.get(0)?;
+            let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
             Ok(VideoView {
-                id: r.get(0)?,
+                id: vid,
                 name: r.get(1)?,
                 storage_key: r.get(2)?,
                 thumb_key: r.get(3)?,
                 thumb_custom: r.get::<_, i64>(4)? != 0,
+                cached_ready,
                 duration_sec: r.get(5)?,
                 width: r.get(6)?,
                 height: r.get(7)?,
@@ -794,18 +844,22 @@ impl Database {
     pub fn delete_video(&self, user_id: &str, video_id: &str) -> Result<Option<VideoView>> {
         let mut g = self.conn.lock().unwrap();
         let tx = g.transaction()?;
+        let data_dir = self.cfg.data_dir.clone();
         let v: Option<VideoView> = tx
             .query_row(
                 "SELECT id, original_name, storage_key, thumb_key, thumb_custom, duration_sec, width, height, size_bytes, created_at
                  FROM videos WHERE id = ?1 AND user_id = ?2",
                 params![video_id, user_id],
                 |r| {
+                    let vid: String = r.get(0)?;
+                    let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
                     Ok(VideoView {
-                        id: r.get(0)?,
+                        id: vid,
                         name: r.get(1)?,
                         storage_key: r.get(2)?,
                         thumb_key: r.get(3)?,
                         thumb_custom: r.get::<_, i64>(4)? != 0,
+                        cached_ready,
                         duration_sec: r.get(5)?,
                         width: r.get(6)?,
                         height: r.get(7)?,
@@ -888,6 +942,80 @@ impl Database {
         g.execute(
             "DELETE FROM hashtag_presets WHERE id = ?1 AND user_id = ?2",
             params![preset_id, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_slots(&self, user_id: &str) -> Result<Vec<ScheduleSlotView>> {
+        let g = self.conn.lock().unwrap();
+        let mut stmt = g.prepare(
+            "SELECT id, day_of_week, time_hhmm, label
+             FROM schedule_slots
+             WHERE user_id = ?1
+             ORDER BY day_of_week ASC, time_hhmm ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |r| {
+            Ok(ScheduleSlotView {
+                id: r.get(0)?,
+                day_of_week: r.get(1)?,
+                time_hhmm: r.get(2)?,
+                label: r.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    pub fn save_slot(
+        &self,
+        user_id: &str,
+        day_of_week: i64,
+        time_hhmm: &str,
+        label: Option<&str>,
+    ) -> Result<()> {
+        if !(-1..=6).contains(&day_of_week) {
+            bail!("Hari slot tidak valid (gunakan -1 untuk setiap hari atau 0..6 untuk Senin..Minggu)");
+        }
+        let clean_time = time_hhmm.trim();
+        let parts: Vec<&str> = clean_time.split(':').collect();
+        if parts.len() != 2 {
+            bail!("Format jam slot harus HH:MM (contoh: 19:00)");
+        }
+        let hh = parts[0].parse::<u32>().map_err(|_| anyhow!("Jam slot tidak valid"))?;
+        let mm = parts[1].parse::<u32>().map_err(|_| anyhow!("Menit slot tidak valid"))?;
+        if hh > 23 || mm > 59 {
+            bail!("Jam slot harus di antara 00:00 sampai 23:59");
+        }
+        let norm_time = format!("{hh:02}:{mm:02}");
+        let clean_label = label.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+
+        let g = self.conn.lock().unwrap();
+        let dup: Option<String> = g
+            .query_row(
+                "SELECT id FROM schedule_slots WHERE user_id = ?1 AND day_of_week = ?2 AND time_hhmm = ?3",
+                params![user_id, day_of_week, norm_time],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(existing_id) = dup {
+            g.execute(
+                "UPDATE schedule_slots SET label = ?1 WHERE id = ?2",
+                params![clean_label, existing_id],
+            )?;
+            return Ok(());
+        }
+        g.execute(
+            "INSERT INTO schedule_slots (id, user_id, day_of_week, time_hhmm, label, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new_id(), user_id, day_of_week, norm_time, clean_label, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_slot(&self, user_id: &str, slot_id: &str) -> Result<()> {
+        let g = self.conn.lock().unwrap();
+        g.execute(
+            "DELETE FROM schedule_slots WHERE id = ?1 AND user_id = ?2",
+            params![slot_id, user_id],
         )?;
         Ok(())
     }
@@ -978,6 +1106,165 @@ impl Database {
         Ok(job_ids)
     }
 
+    pub fn create_batch_posts(
+        &self,
+        user_id: &str,
+        input: CreateBatchPostsInput,
+    ) -> Result<Vec<String>> {
+        if input.items.is_empty() {
+            bail!("Tambahkan minimal satu video untuk dikirim");
+        }
+        if input.account_ids.is_empty() {
+            bail!("Pilih minimal satu akun tujuan");
+        }
+        for item in &input.items {
+            if let Some(ref sched) = item.schedule_at {
+                if !sched.trim().is_empty() {
+                    chrono::DateTime::parse_from_rfc3339(sched)
+                        .map_err(|_| anyhow!("Format waktu jadwal pada salah satu video tidak valid"))?;
+                }
+            }
+        }
+
+        let unique_ids: HashSet<String> = input.account_ids.iter().cloned().collect();
+        let mut g = self.conn.lock().unwrap();
+        let tx = g.transaction()?;
+
+        let mut accs = Vec::new();
+        for aid in &unique_ids {
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, platform FROM accounts WHERE id = ?1 AND user_id = ?2",
+                    params![aid, user_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some(a) = row else {
+                bail!("Salah satu akun tujuan tidak valid");
+            };
+            accs.push(a);
+        }
+
+        for item in &input.items {
+            let exists: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM videos WHERE id = ?1 AND user_id = ?2",
+                    params![item.video_id, user_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                bail!("Salah satu video dalam batch tidak ditemukan");
+            }
+        }
+
+        let tags_json = serde_json::to_string(&input.hashtags.unwrap_or_default())?;
+        let now = now_iso();
+        let mut job_ids = Vec::new();
+
+        for item in &input.items {
+            let item_sched = item
+                .schedule_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            for (acc_id, platform) in &accs {
+                let ov = input.overrides.as_ref().and_then(|m| m.get(platform));
+                let title_val = ov
+                    .and_then(|o| o.title.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| item.title.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(String::from);
+                let caption_val = ov
+                    .and_then(|o| o.caption.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| item.caption.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .or_else(|| input.caption.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(String::from);
+                let visibility_val = resolve_platform_visibility(
+                    platform,
+                    ov.and_then(|o| o.visibility.as_deref()),
+                    input.visibility.as_deref(),
+                    &self.cfg,
+                )?;
+
+                let post_id = new_id();
+                let job_id = new_id();
+                tx.execute(
+                    "INSERT INTO posts (id, user_id, video_id, account_id, platform, title, caption, visibility, hashtags_json, schedule_at, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        post_id,
+                        user_id,
+                        item.video_id,
+                        acc_id,
+                        platform,
+                        title_val,
+                        caption_val,
+                        visibility_val,
+                        tags_json,
+                        item_sched,
+                        now
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO jobs (id, user_id, post_id, status, attempts, created_at) VALUES (?1, ?2, ?3, 'queued', 0, ?4)",
+                    params![job_id, user_id, post_id, now],
+                )?;
+                job_ids.push(job_id);
+            }
+        }
+
+        tx.commit()?;
+        Ok(job_ids)
+    }
+
+    pub fn reschedule_job(
+        &self,
+        user_id: &str,
+        job_id: &str,
+        schedule_at: Option<&str>,
+    ) -> Result<bool> {
+        let clean_sched = match schedule_at.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => {
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .map_err(|_| anyhow!("Format waktu jadwal tidak valid"))?;
+                Some(s.to_string())
+            }
+            None => None,
+        };
+        let mut g = self.conn.lock().unwrap();
+        let tx = g.transaction()?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT post_id, status FROM jobs WHERE id = ?1 AND user_id = ?2",
+                params![job_id, user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((post_id, status)) = row else {
+            return Ok(false);
+        };
+        if status != "queued" && status != "failed" && status != "cancelled" {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE posts SET schedule_at = ?1 WHERE id = ?2",
+            params![clean_sched, post_id],
+        )?;
+        if status != "queued" {
+            tx.execute(
+                "UPDATE jobs SET status = 'queued', error = NULL, attempts = 0 WHERE id = ?1",
+                params![job_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn retry_job(&self, user_id: &str, job_id: &str) -> Result<bool> {
         let mut g = self.conn.lock().unwrap();
         let tx = g.transaction()?;
@@ -1016,6 +1303,7 @@ impl Database {
     pub fn get_state(&self, user_id: &str) -> Result<AppStateView> {
         let credentials = self.get_credentials_summary(user_id)?;
         let presets = self.list_presets(user_id)?;
+        let slots = self.list_slots(user_id)?;
 
         let (accounts, videos, jobs) = {
             let g = self.conn.lock().unwrap();
@@ -1039,14 +1327,18 @@ impl Database {
                 "SELECT id, original_name, storage_key, thumb_key, thumb_custom, duration_sec, width, height, size_bytes, created_at
                  FROM videos WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 50",
             )?;
+            let data_dir = self.cfg.data_dir.clone();
             let videos = vid_stmt
                 .query_map(params![user_id], |r| {
+                    let vid: String = r.get(0)?;
+                    let cached_ready = crate::media::cache_path_for(&data_dir, &vid).exists();
                     Ok(VideoView {
-                        id: r.get(0)?,
+                        id: vid,
                         name: r.get(1)?,
                         storage_key: r.get(2)?,
                         thumb_key: r.get(3)?,
                         thumb_custom: r.get::<_, i64>(4)? != 0,
+                        cached_ready,
                         duration_sec: r.get(5)?,
                         width: r.get(6)?,
                         height: r.get(7)?,
@@ -1109,6 +1401,7 @@ impl Database {
             jobs,
             credentials,
             presets,
+            slots,
             privacy: PrivacyView {
                 youtube: self.cfg.youtube_privacy.clone(),
                 tiktok: self.cfg.tiktok_privacy.clone(),

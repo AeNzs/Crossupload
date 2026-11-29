@@ -12,6 +12,191 @@ pub struct VideoMeta {
     pub size_bytes: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscodeMode {
+    CacheHit,
+    RemuxFast,
+    Transcoded,
+}
+
+impl TranscodeMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TranscodeMode::CacheHit => "cache-hit",
+            TranscodeMode::RemuxFast => "remux-fast",
+            TranscodeMode::Transcoded => "encoded",
+        }
+    }
+}
+
+pub fn cache_path_for(data_dir: &Path, video_id: &str) -> std::path::PathBuf {
+    data_dir.join("cache").join(format!("{video_id}_9x16.mp4"))
+}
+
+fn stream_has_rotation(v_stream: &Value) -> bool {
+    if let Some(rot) = v_stream
+        .get("tags")
+        .and_then(|t| t.get("rotate"))
+        .and_then(|r| r.as_str())
+    {
+        if rot.trim().parse::<i64>().unwrap_or(0) % 360 != 0 {
+            return true;
+        }
+    }
+    if let Some(side_list) = v_stream.get("side_data_list").and_then(|s| s.as_array()) {
+        for item in side_list {
+            if let Some(rot) = item.get("rotation").and_then(|r| r.as_i64()) {
+                if rot % 360 != 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+async fn is_stream_copy_compatible(ffprobe_bin: &str, file: &Path) -> bool {
+    let ext_ok = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4v" | "mov"))
+        .unwrap_or(false);
+    if !ext_ok {
+        return false;
+    }
+
+    let Ok(out) = Command::new(ffprobe_bin)
+        .args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(file)
+        .output()
+        .await
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(json) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return false;
+    };
+    let Some(streams) = json.get("streams").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let Some(v_stream) = streams
+        .iter()
+        .find(|s| s.get("codec_type").and_then(|c| c.as_str()) == Some("video"))
+    else {
+        return false;
+    };
+
+    let v_codec = v_stream
+        .get("codec_name")
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    let pix_fmt = v_stream
+        .get("pix_fmt")
+        .and_then(|p| p.as_str())
+        .unwrap_or("");
+    let width = v_stream.get("width").and_then(|w| w.as_i64()).unwrap_or(0);
+    let height = v_stream.get("height").and_then(|h| h.as_i64()).unwrap_or(0);
+
+    if v_codec != "h264" || pix_fmt != "yuv420p" || width != 1080 || height != 1920 {
+        return false;
+    }
+    if stream_has_rotation(v_stream) {
+        return false;
+    }
+
+    if let Some(a_stream) = streams
+        .iter()
+        .find(|s| s.get("codec_type").and_then(|c| c.as_str()) == Some("audio"))
+    {
+        let a_codec = a_stream
+            .get("codec_name")
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
+        if a_codec != "aac" {
+            return false;
+        }
+    }
+
+    true
+}
+
+pub async fn remux_faststart(
+    ffmpeg_bin: &str,
+    ffprobe_bin: &str,
+    input: &Path,
+    output: &Path,
+) -> Result<VideoMeta> {
+    let out = Command::new(ffmpeg_bin)
+        .args(["-y", "-i"])
+        .arg(input)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(output)
+        .output()
+        .await
+        .map_err(|e| anyhow!("Gagal menjalankan ffmpeg remux ({ffmpeg_bin}): {e}"))?;
+
+    if !out.status.success() {
+        bail!(
+            "FFmpeg remux gagal: {}",
+            String::from_utf8_lossy(&out.stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        );
+    }
+
+    probe(ffprobe_bin, output).await
+}
+
+pub async fn smart_prepare_video(
+    ffmpeg_bin: &str,
+    ffprobe_bin: &str,
+    src_path: &Path,
+    cache_path: &Path,
+    tmp_path: &Path,
+) -> Result<(VideoMeta, TranscodeMode)> {
+    if cache_path.exists() {
+        if let Ok(meta) = probe(ffprobe_bin, cache_path).await {
+            if meta.size_bytes > 0 && meta.width > 0 && meta.height > 0 {
+                return Ok((meta, TranscodeMode::CacheHit));
+            }
+        }
+        let _ = std::fs::remove_file(cache_path);
+    }
+
+    let (meta, mode) = if is_stream_copy_compatible(ffprobe_bin, src_path).await {
+        match remux_faststart(ffmpeg_bin, ffprobe_bin, src_path, tmp_path).await {
+            Ok(m) => (m, TranscodeMode::RemuxFast),
+            Err(e) => {
+                eprintln!("[media] remux cepat gagal ({e}), beralih ke full transcode");
+                let _ = std::fs::remove_file(tmp_path);
+                let m = transcode(ffmpeg_bin, ffprobe_bin, src_path, tmp_path).await?;
+                (m, TranscodeMode::Transcoded)
+            }
+        }
+    } else {
+        let m = transcode(ffmpeg_bin, ffprobe_bin, src_path, tmp_path).await?;
+        (m, TranscodeMode::Transcoded)
+    };
+
+    if let Err(_) = tokio::fs::rename(tmp_path, cache_path).await {
+        tokio::fs::copy(tmp_path, cache_path).await?;
+        let _ = tokio::fs::remove_file(tmp_path).await;
+    }
+
+    Ok((meta, mode))
+}
+
 pub async fn probe(ffprobe_bin: &str, file: &Path) -> Result<VideoMeta> {
     let out = Command::new(ffprobe_bin)
         .args([

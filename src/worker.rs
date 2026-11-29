@@ -1,6 +1,6 @@
 use crate::adapters::{self, PublishInput};
 use crate::db::{ClaimedJob, Database, PublishedJobRef, TokenSet};
-use crate::media::{provider_for_platform, transcode, validate_for_platform};
+use crate::media::{cache_path_for, provider_for_platform, smart_prepare_video, validate_for_platform};
 use chrono::{DateTime, Duration, Utc};
 use reqwest::Client;
 use serde::Serialize;
@@ -35,6 +35,14 @@ pub struct MetricsRefreshResult {
 pub fn spawn_worker(db: Database, client: Client) {
     if let Err(e) = db.recover_stuck_jobs() {
         eprintln!("[worker] gagal memulihkan job menggantung: {e}");
+    }
+    if let Ok(entries) = std::fs::read_dir(db.cfg.data_dir.join("tmp")) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("mp4") {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
     tokio::spawn(async move {
         println!("[worker] aktif, memeriksa antrean setiap 5 detik");
@@ -114,22 +122,33 @@ async fn execute_job(db: &Database, client: &Client, job: &ClaimedJob) -> Result
     }
 
     let src_path = db.cfg.data_dir.join("uploads").join(&video.storage_key);
+    let cache_path = cache_path_for(&db.cfg.data_dir, &video.id);
     let tmp_path = db
         .cfg
         .data_dir
         .join("tmp")
         .join(format!("{}.mp4", job.job_id));
 
-    println!("[worker] [{}] transcode {}", job.job_id, video.name);
-    let meta = transcode(&db.cfg.ffmpeg_bin, &db.cfg.ffprobe_bin, &src_path, &tmp_path)
-        .await
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            JobError::Permanent(e.to_string())
-        })?;
+    let (meta, mode) = smart_prepare_video(
+        &db.cfg.ffmpeg_bin,
+        &db.cfg.ffprobe_bin,
+        &src_path,
+        &cache_path,
+        &tmp_path,
+    )
+    .await
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        JobError::Permanent(e.to_string())
+    })?;
+    println!(
+        "[worker] [{}] smart-transcode ({}) {}",
+        job.job_id,
+        mode.as_str(),
+        video.name
+    );
 
     if let Some(bad) = validate_for_platform(&job.platform, &meta) {
-        let _ = std::fs::remove_file(&tmp_path);
         return Err(JobError::Permanent(bad));
     }
 
@@ -156,7 +175,7 @@ async fn execute_job(db: &Database, client: &Client, job: &ClaimedJob) -> Result
 
     println!("[worker] [{}] publish -> {}", job.job_id, job.platform);
     let input = PublishInput {
-        video_path: tmp_path.clone(),
+        video_path: cache_path,
         title: job.title.clone(),
         caption: job.caption.clone(),
         hashtags: job.hashtags.clone(),
@@ -174,7 +193,6 @@ async fn execute_job(db: &Database, client: &Client, job: &ClaimedJob) -> Result
         &input,
     )
     .await;
-    let _ = std::fs::remove_file(&tmp_path);
 
     let published = res.map_err(|e| JobError::Transient(e.to_string()))?;
     db.mark_job_published(

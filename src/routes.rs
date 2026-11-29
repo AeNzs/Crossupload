@@ -1,6 +1,6 @@
 use crate::adapters;
-use crate::db::{CreatePostsInput, Database, PROVIDERS};
-use crate::media::{extract_thumbnail, normalize_custom_thumbnail, probe};
+use crate::db::{CreateBatchPostsInput, CreatePostsInput, Database, PROVIDERS};
+use crate::media::{cache_path_for, extract_thumbnail, normalize_custom_thumbnail, probe};
 use crate::security::safe_equal;
 use crate::worker;
 use axum::{
@@ -45,6 +45,7 @@ pub fn build_router(ctx: AppContext) -> Router {
     Router::new()
         .route("/", get(page_app))
         .route("/queue", get(page_app))
+        .route("/calendar", get(page_app))
         .route("/analytics", get(page_app))
         .route("/credentials", get(page_app))
         .route("/login", get(page_login))
@@ -85,10 +86,13 @@ pub fn build_router(ctx: AppContext) -> Router {
         .route("/api/public/thumbs/:token", get(api_public_thumb))
         .route("/api/videos/:id/stream", get(api_video_stream))
         .route("/api/posts", post(api_create_posts))
+        .route("/api/posts/batch", post(api_create_batch_posts))
         .route("/api/jobs/:id", post(api_job_action))
         .route("/api/analytics/refresh", post(api_refresh_analytics))
         .route("/api/presets", post(api_save_preset))
         .route("/api/presets/:id", delete(api_delete_preset))
+        .route("/api/slots", post(api_save_slot))
+        .route("/api/slots/:id", delete(api_delete_slot))
         .route("/:filename", get(serve_tiktok_verify))
         .with_state(ctx)
 }
@@ -538,6 +542,7 @@ async fn api_delete_video(
     match ctx.db.delete_video(&uid, &id) {
         Ok(Some(v)) => {
             let _ = std::fs::remove_file(ctx.db.cfg.data_dir.join("uploads").join(&v.storage_key));
+            let _ = std::fs::remove_file(cache_path_for(&ctx.db.cfg.data_dir, &v.id));
             if let Some(tk) = v.thumb_key {
                 let _ = std::fs::remove_file(ctx.db.cfg.data_dir.join("thumbs").join(tk));
             }
@@ -831,9 +836,25 @@ async fn api_create_posts(
     }
 }
 
+async fn api_create_batch_posts(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Json(input): Json<CreateBatchPostsInput>,
+) -> Response {
+    let Some(uid) = current_user_id(&ctx, &headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    match ctx.db.create_batch_posts(&uid, input) {
+        Ok(job_ids) => Json(json!({ "jobIds": job_ids })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct JobActionReq {
     action: String,
+    schedule_at: Option<String>,
 }
 
 async fn api_job_action(
@@ -848,12 +869,13 @@ async fn api_job_action(
     let res = match body.action.as_str() {
         "retry" => ctx.db.retry_job(&uid, &id),
         "cancel" => ctx.db.cancel_job(&uid, &id),
-        _ => return json_err(StatusCode::BAD_REQUEST, "action harus retry atau cancel"),
+        "reschedule" => ctx.db.reschedule_job(&uid, &id, body.schedule_at.as_deref()),
+        _ => return json_err(StatusCode::BAD_REQUEST, "action harus retry, cancel, atau reschedule"),
     };
     match res {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
         Ok(false) => json_err(StatusCode::CONFLICT, "Job tidak dapat diubah pada status ini"),
-        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
@@ -922,4 +944,43 @@ async fn api_delete_preset(
         .filter_map(|p| serde_json::to_value(p).ok())
         .collect();
     Json(json!({ "ok": true, "presets": presets })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SlotReq {
+    day_of_week: i64,
+    time_hhmm: String,
+    label: Option<String>,
+}
+
+async fn api_save_slot(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Json(body): Json<SlotReq>,
+) -> Response {
+    let Some(uid) = current_user_id(&ctx, &headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    if let Err(e) = ctx
+        .db
+        .save_slot(&uid, body.day_of_week, &body.time_hhmm, body.label.as_deref())
+    {
+        return json_err(StatusCode::BAD_REQUEST, e.to_string());
+    }
+    let slots = ctx.db.list_slots(&uid).unwrap_or_default();
+    Json(json!({ "ok": true, "slots": slots })).into_response()
+}
+
+async fn api_delete_slot(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(uid) = current_user_id(&ctx, &headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    let _ = ctx.db.delete_slot(&uid, &id);
+    let slots = ctx.db.list_slots(&uid).unwrap_or_default();
+    Json(json!({ "ok": true, "slots": slots })).into_response()
 }

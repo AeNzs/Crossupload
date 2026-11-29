@@ -7,46 +7,57 @@
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body style="padding-bottom:0;">
+  <a href="#legal-main" class="skip-link">Skip to main content</a>
+
   <header class="topbar">
     <div class="container topbar-inner">
       <a href="/" class="brand">
         <span class="brand-cue" aria-hidden="true"></span>
         <span class="brand-title">CrossUpload</span>
       </a>
-      <nav class="actions" aria-label="Legal navigation">
-        <a href="/terms" class="nav-link">Terms</a>
-        <a href="/privacy" class="nav-link">Privacy</a>
-        <a href="/data-deletion" class="nav-link" aria-current="page">Data Deletion</a>
-      </nav>
+      <div class="actions">
+        <nav class="actions" aria-label="Legal navigation">
+          <a href="/terms" class="nav-link">Terms</a>
+          <a href="/privacy" class="nav-link">Privacy</a>
+          <a href="/data-deletion" class="nav-link" aria-current="page">Data Deletion</a>
+        </nav>
+        <button type="button" id="btn-legal-theme" class="btn btn-ghost btn-icon" aria-label="Switch to light Washi theme" aria-pressed="true">
+          <svg id="legal-theme-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+      </div>
     </div>
+    <div id="scroll-playhead" class="scroll-playhead" aria-hidden="true"></div>
   </header>
 
-  <main class="container" style="max-width:780px; padding-top:28px; padding-bottom:56px;">
-    <div class="page-head">
+  <main id="legal-main" class="container legal-main route-enter" tabindex="-1">
+    <div class="page-head" data-motion-stage style="--stage-order:0;">
       <div>
         <h1 class="page-title">User Data Deletion Instructions</h1>
         <p class="page-sub">How to remove your connected accounts, OAuth tokens, and uploaded media from CrossUpload.</p>
       </div>
     </div>
 
-    <div class="stack" style="margin-top:24px; gap:20px;">
-      <section>
-        <h2 class="stage-heading">1. Remove Accounts Inside CrossUpload</h2>
-        <p style="margin-top:8px;">
+    <div class="legal-sections">
+      <section class="legal-section" data-motion-stage style="--stage-order:1;">
+        <h2 class="stage-heading"><span class="stage-idx" aria-hidden="true">01</span> Remove Accounts Inside CrossUpload</h2>
+        <p>
           Sign in to CrossUpload at <code>{{APP_URL}}</code>, open the <strong>Kredensial</strong> panel using the key icon in the top-right header, select the provider (YouTube, TikTok, or Meta), and click <strong>Putuskan</strong> on any connected account. This permanently deletes the encrypted OAuth tokens and associated job records from the database.
         </p>
       </section>
 
-      <section>
-        <h2 class="stage-heading">2. Delete Uploaded Videos</h2>
-        <p style="margin-top:8px;">
+      <section class="legal-section" data-motion-stage style="--stage-order:2;">
+        <h2 class="stage-heading"><span class="stage-idx" aria-hidden="true">02</span> Delete Uploaded Videos</h2>
+        <p>
           Open the Upload page and click <strong>Hapus</strong> next to any item in the video library to remove both the original video file and its generated thumbnail from disk.
         </p>
       </section>
 
-      <section>
-        <h2 class="stage-heading">3. Revoke Access at the Platform Level</h2>
-        <p style="margin-top:8px;">
+      <section class="legal-section" data-motion-stage style="--stage-order:3;">
+        <h2 class="stage-heading"><span class="stage-idx" aria-hidden="true">03</span> Revoke Access at the Platform Level</h2>
+        <p>
           You can also revoke CrossUpload's permissions directly in your TikTok Security settings, Google Account Third-Party Connections, or Facebook Business Integrations settings. For manual deletion assistance, email <code>{{CONTACT_EMAIL}}</code>.
         </p>
       </section>
@@ -54,14 +65,52 @@
   </main>
 
   <footer class="site-footer">
-    <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px;">
+    <div class="container footer-inner">
       <span>CrossUpload</span>
-      <div style="display:flex; gap:16px;">
+      <div class="footer-links">
         <a href="/terms">Terms of Service</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="/data-deletion">Data Deletion</a>
       </div>
     </div>
   </footer>
+
+  <script>
+    (function () {
+      const SUN_SVG = '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+      const MOON_SVG = '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"></path>';
+      const btn = document.getElementById("btn-legal-theme");
+      const icon = document.getElementById("legal-theme-icon");
+      function applyTheme(isDark) {
+        document.documentElement.classList.toggle("dark", isDark);
+        icon.innerHTML = isDark ? SUN_SVG : MOON_SVG;
+        btn.setAttribute("aria-pressed", String(isDark));
+        btn.setAttribute("aria-label", isDark ? "Switch to light Washi theme" : "Switch to dark Sumi theme");
+      }
+      const saved = localStorage.getItem("cp_theme");
+      applyTheme(saved ? saved === "dark" : true);
+      btn.addEventListener("click", () => {
+        const nextDark = !document.documentElement.classList.contains("dark");
+        applyTheme(nextDark);
+        localStorage.setItem("cp_theme", nextDark ? "dark" : "light");
+      });
+
+      const playhead = document.getElementById("scroll-playhead");
+      let ticking = false;
+      function syncPlayhead() {
+        ticking = false;
+        const max = document.documentElement.scrollHeight - window.innerHeight;
+        const p = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+        playhead.style.transform = `scaleX(${p})`;
+      }
+      window.addEventListener("scroll", () => {
+        if (!ticking) {
+          ticking = true;
+          requestAnimationFrame(syncPlayhead);
+        }
+      }, { passive: true });
+      syncPlayhead();
+    })();
+  </script>
 </body>
 </html>

@@ -6,7 +6,9 @@
   <title>Masuk: CrossUpload</title>
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
-<body style="padding-bottom:0;">
+<body class="login-page">
+  <a href="#login-main" class="skip-link">Lewati ke formulir masuk</a>
+
   <header class="topbar">
     <div class="container topbar-inner">
       <div class="brand">
@@ -14,8 +16,8 @@
         <span class="brand-title">CrossUpload</span>
       </div>
       <div class="actions">
-        <button type="button" id="btn-login-theme" class="btn btn-ghost btn-icon" aria-label="Ganti tema gelap atau terang">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <button type="button" id="btn-login-theme" class="btn btn-ghost btn-icon" aria-label="Ganti ke tema terang Washi" aria-pressed="true">
+          <svg id="login-theme-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
           </svg>
@@ -24,9 +26,9 @@
     </div>
   </header>
 
-  <main class="login-shell">
-    <div class="login-card">
-      <div style="margin-bottom:20px;">
+  <main id="login-main" class="login-shell route-enter" tabindex="-1">
+    <div class="login-card" data-motion-stage style="--stage-order:0;">
+      <div style="margin-bottom:22px;">
         <h1 class="page-title" style="font-size:1.35rem;">Masuk ke CrossUpload</h1>
         <p class="page-sub">Masukkan email dan password dari konfigurasi lokal Anda.</p>
       </div>
@@ -47,23 +49,35 @@
   </main>
 
   <footer class="site-footer">
-    <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+    <div class="container footer-inner">
       <span>CrossUpload · Studio publikasi video ke YouTube, TikTok, Instagram, dan Facebook</span>
-      <div style="display:flex; flex-wrap:wrap; gap:16px;">
-        <a href="/terms" style="padding:10px 0;">Terms of Service</a>
-        <a href="/privacy" style="padding:10px 0;">Privacy Policy</a>
-        <a href="/data-deletion" style="padding:10px 0;">Data Deletion</a>
+      <div class="footer-links">
+        <a href="/terms">Terms of Service</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/data-deletion">Data Deletion</a>
       </div>
     </div>
   </footer>
 
   <script>
     (function () {
+      const SUN_SVG = '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+      const MOON_SVG = '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"></path>';
+      const themeBtn = document.getElementById("btn-login-theme");
+      const themeIcon = document.getElementById("login-theme-icon");
+
+      function applyTheme(isDark) {
+        document.documentElement.classList.toggle("dark", isDark);
+        themeIcon.innerHTML = isDark ? SUN_SVG : MOON_SVG;
+        themeBtn.setAttribute("aria-pressed", String(isDark));
+        themeBtn.setAttribute("aria-label", isDark ? "Ganti ke tema terang Washi" : "Ganti ke tema gelap Sumi");
+      }
+
       const saved = localStorage.getItem("cp_theme");
-      document.documentElement.classList.toggle("dark", saved ? saved === "dark" : true);
-      document.getElementById("btn-login-theme").addEventListener("click", () => {
+      applyTheme(saved ? saved === "dark" : true);
+      themeBtn.addEventListener("click", () => {
         const nextDark = !document.documentElement.classList.contains("dark");
-        document.documentElement.classList.toggle("dark", nextDark);
+        applyTheme(nextDark);
         localStorage.setItem("cp_theme", nextDark ? "dark" : "light");
       });
 

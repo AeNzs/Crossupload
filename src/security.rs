@@ -84,6 +84,7 @@ impl AppConfig {
         std::fs::create_dir_all(data_dir.join("uploads"))?;
         std::fs::create_dir_all(data_dir.join("thumbs"))?;
         std::fs::create_dir_all(data_dir.join("tmp"))?;
+        std::fs::create_dir_all(data_dir.join("cache"))?;
         std::fs::create_dir_all(data_dir.join("public"))?;
 
         let db_path = env_opt("DATABASE_URL")

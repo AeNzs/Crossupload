@@ -208,13 +208,17 @@ pub async fn publish_facebook(
         .to_string();
 
     let body = file_stream_body(&input.video_path, 0, size).await?;
+    let size_str = size.to_string();
     send_json(
         "Facebook Reels upload",
         client
             .post(upload_url)
             .header("Authorization", format!("OAuth {}", tokens.access_token))
             .header("offset", "0")
-            .header("file_size", size.to_string())
+            .header("file_size", &size_str)
+            .header("Content-Length", &size_str)
+            .header("X-Entity-Length", &size_str)
+            .header("Content-Type", "application/octet-stream")
             .body(body),
     )
     .await?;
@@ -351,6 +355,7 @@ pub async fn publish_instagram(
         .to_string();
 
     let body = file_stream_body(&input.video_path, 0, size).await?;
+    let size_str = size.to_string();
     send_json(
         "Instagram resumable upload",
         client
@@ -359,7 +364,10 @@ pub async fn publish_instagram(
             ))
             .header("Authorization", format!("OAuth {}", tokens.access_token))
             .header("offset", "0")
-            .header("file_size", size.to_string())
+            .header("file_size", &size_str)
+            .header("Content-Length", &size_str)
+            .header("X-Entity-Length", &size_str)
+            .header("Content-Type", "application/octet-stream")
             .body(body),
     )
     .await?;

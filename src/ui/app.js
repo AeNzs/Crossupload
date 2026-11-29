@@ -71,11 +71,42 @@
     ],
   };
 
+  const DAY_NAMES = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
+  const DAY_SHORT = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+  const MONTH_NAMES = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+  ];
+  const SPACING_PRESETS = [
+    { hours: 3, label: "Setiap 3 jam" },
+    { hours: 6, label: "Setiap 6 jam" },
+    { hours: 12, label: "Setiap 12 jam" },
+    { hours: 24, label: "Setiap 1 hari (24 jam)" },
+    { hours: 48, label: "Setiap 2 hari (48 jam)" },
+    { hours: 72, label: "Setiap 3 hari (72 jam)" },
+    { hours: 168, label: "Setiap 1 minggu" },
+  ];
+
+  function toLocalDateKey(d) {
+    const pad = (x) => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function defaultSpacingStart() {
+    const d = new Date();
+    d.setMinutes(0, 0, 0);
+    d.setHours(d.getHours() + 1);
+    return toLocalDt(d);
+  }
+
+  const nowInit = new Date();
   const ui = {
     route: resolveRoute(location.pathname),
     state: null,
     loadError: null,
     selectedVideoId: "",
+    batchVideoIds: [],
+    batchTitles: {},
     pickedAccounts: new Set(),
     contentTab: "default",
     title: "",
@@ -87,10 +118,19 @@
     presetName: "",
     scheduleMode: "now",
     scheduleAt: "",
+    spacingStart: "",
+    spacingHours: 24,
     uploadProgress: null,
+    uploadBatchInfo: null,
     thumbUploading: false,
     hidePrivacyBanner: false,
     queueFilter: "all",
+    calYear: nowInit.getFullYear(),
+    calMonth: nowInit.getMonth(),
+    calSelectedDate: toLocalDateKey(nowInit),
+    slotDay: -1,
+    slotTime: "19:00",
+    slotLabel: "",
     analyticsPlatform: "all",
     analyticsSort: "recent",
     analyticsBusy: false,
@@ -102,6 +142,112 @@
     credDrafts: {},
     showSecret: false,
   };
+
+  let lastRenderedRoute = null;
+  let lastStateSig = "";
+  let routeAnimTimer = null;
+  let drawerHideTimer = null;
+  let releaseDrawerFocus = null;
+  let rowObserver = null;
+  let playheadTicking = false;
+
+  const SUN_SVG =
+    '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+  const MOON_SVG = '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"></path>';
+
+  function prefersReducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function syncScrollPlayhead() {
+    playheadTicking = false;
+    const bar = document.getElementById("scroll-playhead");
+    if (!bar) return;
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const progress = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+    bar.style.transform = `scaleX(${progress})`;
+  }
+
+  function trapFocus(modal, onClose) {
+    function getFocusable() {
+      return [...modal.querySelectorAll(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      )].filter((el) => el.offsetParent !== null);
+    }
+
+    function onKeydown(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = getFocusable();
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+
+    modal.addEventListener("keydown", onKeydown);
+    return () => modal.removeEventListener("keydown", onKeydown);
+  }
+
+  function bindTablistKeys(scopeEl) {
+    scopeEl.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+      tablist.onkeydown = (e) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+        const tabs = [...tablist.querySelectorAll('[role="tab"]:not(:disabled)')];
+        if (tabs.length < 2) return;
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1) return;
+        e.preventDefault();
+        let next = idx;
+        if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
+        else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = tabs.length - 1;
+        tabs[next].focus();
+        tabs[next].click();
+      };
+    });
+  }
+
+  function observeMotionElements(root) {
+    if (rowObserver) {
+      rowObserver.disconnect();
+      rowObserver = null;
+    }
+
+    const rows = [...root.querySelectorAll(".reveal-row")];
+    if (rows.length > 0) {
+      if (prefersReducedMotion() || !("IntersectionObserver" in window)) {
+        rows.forEach((r) => r.classList.add("is-visible"));
+      } else {
+        rowObserver = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((en) => {
+              if (en.isIntersecting) {
+                en.target.classList.add("is-visible");
+                rowObserver?.unobserve(en.target);
+              }
+            });
+          },
+          { rootMargin: "0px 0px -24px 0px", threshold: 0.05 }
+        );
+        rows.forEach((row, i) => {
+          row.style.transitionDelay = `${Math.min(i, 6) * 40}ms`;
+          rowObserver.observe(row);
+        });
+      }
+    }
+  }
 
   function thumbUrl(videoId, thumbKey) {
     const ver = encodeURIComponent(thumbKey || videoId || "0");
@@ -170,9 +316,113 @@
 
   function resolveRoute(p) {
     if (p.startsWith("/queue")) return "queue";
+    if (p.startsWith("/calendar")) return "calendar";
     if (p.startsWith("/analytics")) return "analytics";
     if (p.startsWith("/credentials")) return "credentials";
     return "upload";
+  }
+
+  function cleanTitleFromFilename(name) {
+    return String(name || "")
+      .replace(/\.[^/.]+$/, "")
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 100);
+  }
+
+  function fmtShortDateTime(d) {
+    if (!d || Number.isNaN(d.getTime())) return "-";
+    const pad = (x) => String(x).padStart(2, "0");
+    const dow = DAY_SHORT[(d.getDay() + 6) % 7];
+    const mon = MONTH_NAMES[d.getMonth()].slice(0, 3);
+    return `${dow}, ${d.getDate()} ${mon} · ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function computeNextFreeSlots(count, jobs, slots) {
+    if (!slots || slots.length === 0 || count <= 0) return [];
+    const occupiedMs = (jobs || [])
+      .filter((j) => (j.status === "queued" || j.status === "processing") && j.scheduleAt)
+      .map((j) => new Date(j.scheduleAt).getTime())
+      .filter((ms) => !Number.isNaN(ms));
+
+    const minMs = Date.now() + 2 * 60 * 1000;
+    const picked = [];
+    const base = new Date();
+    base.setHours(0, 0, 0, 0);
+
+    for (let dayOffset = 0; dayOffset < 180 && picked.length < count; dayOffset++) {
+      const day = new Date(base.getTime());
+      day.setDate(base.getDate() + dayOffset);
+      const dow = (day.getDay() + 6) % 7;
+
+      const dayTimes = [];
+      const seenHm = new Set();
+      for (const s of slots) {
+        if (s.dayOfWeek === -1 || s.dayOfWeek === dow) {
+          if (!seenHm.has(s.timeHhmm)) {
+            seenHm.add(s.timeHhmm);
+            dayTimes.push(s.timeHhmm);
+          }
+        }
+      }
+      dayTimes.sort();
+
+      for (const hhmm of dayTimes) {
+        if (picked.length >= count) break;
+        const [hh, mm] = hhmm.split(":").map(Number);
+        const cand = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hh || 0, mm || 0, 0, 0);
+        const ms = cand.getTime();
+        if (ms < minMs) continue;
+        const clash = occupiedMs.some((o) => Math.abs(o - ms) < 15 * 60 * 1000);
+        if (!clash) {
+          picked.push(cand);
+          occupiedMs.push(ms);
+        }
+      }
+    }
+    return picked;
+  }
+
+  function computeAutoSpacingDates(count, startLocalStr, hoursStep) {
+    if (count <= 0) return [];
+    const stepH = Math.max(1, Number(hoursStep) || 24);
+    const start = startLocalStr ? new Date(startLocalStr) : new Date(Date.now() + 3600 * 1000);
+    if (Number.isNaN(start.getTime())) return [];
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      out.push(new Date(start.getTime() + i * stepH * 3600 * 1000));
+    }
+    return out;
+  }
+
+  function getActiveVideos() {
+    if (!ui.state) return [];
+    if (ui.batchVideoIds.length > 0) {
+      return ui.batchVideoIds
+        .map((id) => ui.state.videos.find((v) => v.id === id))
+        .filter(Boolean);
+    }
+    const sel = ui.state.videos.find((v) => v.id === ui.selectedVideoId);
+    return sel ? [sel] : [];
+  }
+
+  function computePlannedSchedules(activeVideos) {
+    const n = activeVideos.length;
+    if (n === 0) return [];
+    if (ui.scheduleMode === "now") return Array(n).fill(null);
+    if (ui.scheduleMode === "later") {
+      if (!ui.scheduleAt) return Array(n).fill(null);
+      const d = new Date(ui.scheduleAt);
+      return Array(n).fill(Number.isNaN(d.getTime()) ? null : d);
+    }
+    if (ui.scheduleMode === "slot") {
+      return computeNextFreeSlots(n, ui.state?.jobs || [], ui.state?.slots || []);
+    }
+    if (ui.scheduleMode === "spacing") {
+      return computeAutoSpacingDates(n, ui.spacingStart || defaultSpacingStart(), ui.spacingHours);
+    }
+    return Array(n).fill(null);
   }
 
   function fmtNum(n) {
@@ -282,7 +532,7 @@
     }
   }
 
-  async function refreshState() {
+  async function refreshState(forceRender) {
     try {
       const r = await fetch("/api/state", { cache: "no-store" });
       if (r.status === 401) {
@@ -296,7 +546,10 @@
       }
       ui.loadError = null;
       const prevVideoId = ui.selectedVideoId;
-      ui.state = await r.json();
+      const rawText = await r.text();
+      const changed = rawText !== lastStateSig;
+      lastStateSig = rawText;
+      ui.state = JSON.parse(rawText);
       if (!ui.visibility) {
         const defaultPriv =
           ui.state.privacy?.youtube?.toLowerCase() === "private" ||
@@ -308,7 +561,9 @@
       } else if (prevVideoId && !ui.state.videos.some((v) => v.id === prevVideoId)) {
         ui.selectedVideoId = ui.state.videos[0]?.id || "";
       }
+      ui.batchVideoIds = ui.batchVideoIds.filter((id) => ui.state.videos.some((v) => v.id === id));
       updateTopbar();
+      if (!changed && !forceRender && lastRenderedRoute !== null) return;
       // Pertahankan fokus bila pengguna sedang mengetik atau memilih di kontrol form.
       const activeTag = document.activeElement?.tagName;
       if (activeTag !== "INPUT" && activeTag !== "TEXTAREA" && activeTag !== "SELECT") {
@@ -332,11 +587,14 @@
   function updateTopbar() {
     const isUp = ui.route === "upload";
     const isQu = ui.route === "queue";
+    const isCa = ui.route === "calendar";
     const isAn = ui.route === "analytics";
     setCurrentNav(document.getElementById("nav-upload"), isUp);
     setCurrentNav(document.getElementById("mnav-upload"), isUp);
     setCurrentNav(document.getElementById("nav-queue"), isQu);
     setCurrentNav(document.getElementById("mnav-queue"), isQu);
+    setCurrentNav(document.getElementById("nav-calendar"), isCa);
+    setCurrentNav(document.getElementById("mnav-calendar"), isCa);
     setCurrentNav(document.getElementById("nav-analytics"), isAn);
     setCurrentNav(document.getElementById("mnav-analytics"), isAn);
 
@@ -380,6 +638,7 @@
   function render() {
     updateTopbar();
     const root = document.getElementById("app-root");
+    const routeChanged = lastRenderedRoute !== ui.route;
     if (ui.loadError && !ui.state) {
       root.innerHTML = `
         <div style="padding:48px 0;">
@@ -391,35 +650,56 @@
             <button type="button" id="btn-retry-load" class="btn btn-outline btn-sm">Coba lagi</button>
           </div>
         </div>`;
-      document.getElementById("btn-retry-load").onclick = () => refreshState();
+      document.getElementById("btn-retry-load").onclick = () => refreshState(true);
       return;
     }
     if (!ui.state) {
       root.innerHTML = `<div style="padding:64px 0; text-align:center;" class="mut" role="status">Memuat data studio dan daftar video...</div>`;
       return;
     }
+
+    if (routeChanged) {
+      lastRenderedRoute = ui.route;
+      root.classList.remove("route-enter");
+      void root.offsetWidth;
+      root.classList.add("route-enter");
+      clearTimeout(routeAnimTimer);
+      routeAnimTimer = setTimeout(() => root.classList.remove("route-enter"), 700);
+    } else {
+      clearTimeout(routeAnimTimer);
+      root.classList.remove("route-enter");
+    }
+
     if (ui.route === "queue") {
       renderQueue(root);
+    } else if (ui.route === "calendar") {
+      renderCalendar(root);
     } else if (ui.route === "analytics") {
       renderAnalytics(root);
     } else if (ui.route === "credentials") {
       root.innerHTML = `
-        <div class="page-head">
+        <div class="page-head" data-motion-stage style="--stage-order:0;">
           <div>
             <h1 class="page-title">Kredensial dan Koneksi Akun</h1>
             <p class="page-sub">Kelola Client ID, Secret, dan akun OAuth yang terhubung ke studio.</p>
           </div>
         </div>
-        <div style="max-width:640px; padding:24px 0 48px;" id="creds-page-slot"></div>`;
+        <div style="max-width:640px; padding:24px 0 48px; --stage-order:1;" id="creds-page-slot" data-motion-stage></div>`;
       renderCredentialsInto(document.getElementById("creds-page-slot"));
     } else {
       renderUpload(root);
     }
+
+    bindTablistKeys(root);
+    observeMotionElements(root);
+    requestAnimationFrame(syncScrollPlayhead);
   }
 
   function renderUpload(root) {
     const st = ui.state;
     const selVid = st.videos.find((v) => v.id === ui.selectedVideoId) || null;
+    const activeVideos = getActiveVideos();
+    const isBatch = ui.batchVideoIds.length > 0;
     const selPlats = PLATFORMS.filter((p) =>
       st.accounts.some((a) => a.platform === p && ui.pickedAccounts.has(a.id))
     );
@@ -428,13 +708,22 @@
     }
 
     const durWarnings = [];
-    if (selVid && selVid.durationSec != null) {
-      for (const p of selPlats) {
-        if (selVid.durationSec > SPECS[p].maxDur) {
-          durWarnings.push(`${SPECS[p].label}: durasi video (${fmtDur(selVid.durationSec)}) melebihi batas ${SPECS[p].maxDur} dtk.`);
+    for (const vid of activeVideos) {
+      if (vid && vid.durationSec != null) {
+        for (const p of selPlats) {
+          if (vid.durationSec > SPECS[p].maxDur) {
+            durWarnings.push(`${vid.name} -> ${SPECS[p].label}: durasi (${fmtDur(vid.durationSec)}) melebihi batas ${SPECS[p].maxDur} dtk.`);
+          }
         }
       }
     }
+
+    if (ui.scheduleMode === "spacing" && !ui.spacingStart) {
+      ui.spacingStart = defaultSpacingStart();
+    }
+    const planned = computePlannedSchedules(activeVideos);
+    const slotMissing = ui.scheduleMode === "slot" && (st.slots.length === 0 || planned.length < activeVideos.length);
+    const totalJobsToCreate = activeVideos.length * ui.pickedAccounts.size;
 
     const isPrivate =
       st.privacy.youtube.toLowerCase() === "private" || st.privacy.tiktok.toUpperCase() === "SELF_ONLY";
@@ -442,20 +731,18 @@
     const tags = parsedHashtags();
 
     root.innerHTML = `
-      <div class="page-head">
+      <div class="page-head" data-motion-stage style="--stage-order:0;">
         <div>
           <h1 class="page-title">Studio Publikasi Video</h1>
-          <p class="page-sub">Unggah satu video sumber, pilih akun tujuan, lalu terbitkan atau jadwalkan sekaligus.</p>
+          <p class="page-sub">Unggah video di kiri, atur konten dan visibilitas di tengah, lalu pilih akun dan jadwalkan publikasi di kanan.</p>
         </div>
-        <div>
-          ${st.accounts.length > 0
-            ? `<span class="badge badge-ok">${st.accounts.length} akun terhubung</span>`
-            : `<button type="button" id="btn-head-cred" class="btn btn-outline btn-sm">Siapkan akun di Kredensial</button>`}
-        </div>
+        ${st.accounts.length > 0
+          ? `<div><span class="badge badge-ok">${st.accounts.length} akun terhubung</span></div>`
+          : ""}
       </div>
 
       ${isPrivate && !ui.hidePrivacyBanner ? `
-        <div class="alert alert-warn" style="margin-top:16px;">
+        <div class="alert alert-warn" style="margin-top:16px; --stage-order:1;" data-motion-stage>
           <div>
             <strong>Catatan privasi sandbox:</strong>
             <span> Bawaan <code>.env</code> saat ini YouTube <code>${esc(st.privacy.youtube)}</code> dan TikTok <code>${esc(st.privacy.tiktok)}</code>. Anda dapat mengganti visibilitas per postingan di bawah, namun aplikasi yang belum lolos App Review tetap dapat dibatasi privat oleh platform.</span>
@@ -464,24 +751,26 @@
         </div>
       ` : ""}
 
-      <div class="studio-layout">
-        <section class="studio-media-rail" aria-labelledby="stage-video-title">
+      <form id="post-form" class="studio-layout">
+        <section id="stage-01" class="studio-col-left" aria-labelledby="stage-video-title" data-motion-stage style="--stage-order:1;">
           <div class="monitor-panel">
             <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:12px;">
-              <h2 id="stage-video-title" class="stage-heading">1. Sumber video</h2>
-              <span class="mut" style="font-size:0.75rem;">MP4, MOV, WEBM, MKV</span>
+              <h2 id="stage-video-title" class="stage-heading"><span class="stage-idx" aria-hidden="true">01</span> Sumber video</h2>
+              <span class="mut mono" style="font-size:0.72rem;">MP4 · MOV · WEBM · MKV</span>
             </div>
 
-            <input id="file-input" type="file" accept="video/*" class="sr-only" />
+            <input id="file-input" type="file" accept="video/*" multiple class="sr-only" />
             <button type="button" id="dropzone" class="dropzone" ${ui.uploadProgress !== null ? "disabled" : ""}>
-              <span style="display:block; font-weight:700;">Tarik dan lepas file video ke sini, atau klik untuk memilih</span>
-              <span class="mut" style="display:block; font-size:0.8rem; margin-top:4px;">Otomatis dikonversi ke 1080x1920 (9:16 H.264/AAC) saat pengiriman</span>
+              <span style="display:block; font-weight:700;">Tarik dan lepas satu atau banyak file video ke sini, atau klik untuk memilih</span>
+              <span class="mut" style="display:block; font-size:0.8rem; margin-top:4px;">Smart transcode: remux cepat bila sudah 1080x1920 H.264/AAC, di-cache 1x untuk semua platform</span>
 
               ${ui.uploadProgress !== null ? `
                 <div style="margin-top:14px; text-align:left;">
-                  <div style="display:flex; justify-content:space-between; font-size:0.8rem;">
-                    <span>Mengunggah dan mengekstrak thumbnail...</span>
-                    <strong>${ui.uploadProgress}%</strong>
+                  <div style="display:flex; justify-content:space-between; font-size:0.8rem; gap:8px;">
+                    <span class="truncate">${ui.uploadBatchInfo
+                      ? `Mengunggah ${ui.uploadBatchInfo.idx}/${ui.uploadBatchInfo.total}: ${esc(ui.uploadBatchInfo.name)}`
+                      : "Mengunggah dan mengekstrak thumbnail..."}</span>
+                    <strong class="mono">${ui.uploadProgress}%</strong>
                   </div>
                   <div class="progress-track"><div class="progress-fill" style="width:${ui.uploadProgress}%"></div></div>
                 </div>
@@ -494,11 +783,14 @@
                 <div class="video-meta-bar">
                   <div style="min-width:0;">
                     <div class="truncate" style="font-weight:600;">${esc(selVid.name)}</div>
-                    <div class="mut" style="font-size:0.75rem;">
+                    <div class="mut mono" style="font-size:0.74rem;">
                       ${fmtDur(selVid.durationSec)} · ${selVid.width && selVid.height ? `${selVid.width}x${selVid.height} · ` : ""}${fmtBytes(selVid.sizeBytes)}
                     </div>
                   </div>
-                  <span class="badge">Aktif</span>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    ${selVid.cachedReady ? `<span class="badge badge-ok">Cache siap</span>` : ""}
+                    <span class="badge">Aktif</span>
+                  </div>
                 </div>
               </div>
 
@@ -528,20 +820,31 @@
             ` : ""}
 
             <div class="lib-section">
-              <h3 class="lib-heading">Pustaka video tersimpan (${st.videos.length})</h3>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+                <h3 class="lib-heading" style="margin:0;">Pustaka video (<span class="mono">${st.videos.length}</span>)</h3>
+                ${st.videos.length > 1 ? `
+                  <button type="button" id="btn-batch-all" class="btn btn-ghost btn-sm">
+                    ${isBatch && ui.batchVideoIds.length === st.videos.length ? "Kosongkan batch" : isBatch ? `Batch (${ui.batchVideoIds.length})` : "Pilih semua batch"}
+                  </button>
+                ` : ""}
+              </div>
               ${st.videos.length === 0 ? `
-                <p class="mut" style="margin:8px 0 0; font-size:0.8125rem;">Belum ada video tersimpan. Unggah satu file video di atas untuk memulai.</p>
+                <p class="mut" style="margin:8px 0 0; font-size:0.8125rem;">Belum ada video tersimpan. Unggah satu atau beberapa file video di atas untuk memulai.</p>
               ` : `
                 <ul class="lib-list">
                   ${st.videos.map((v) => {
                     const active = v.id === ui.selectedVideoId;
+                    const inBatch = ui.batchVideoIds.includes(v.id);
                     return `
                       <li class="lib-row">
+                        <button type="button" class="lib-check" data-toggle-batch="${esc(v.id)}" aria-pressed="${inBatch}" aria-label="${inBatch ? "Keluarkan dari batch" : "Tambahkan ke batch"}: ${esc(v.name)}">
+                          <span class="check-box" style="${inBatch ? "background:var(--primary);border-color:var(--primary);color:var(--primary-fg);" : ""}" aria-hidden="true">${inBatch ? "✓" : ""}</span>
+                        </button>
                         <button type="button" class="lib-select-btn" data-select-video="${esc(v.id)}" aria-pressed="${active}">
                           <img class="thumb-sm" width="40" height="54" src="${esc(thumbUrl(v.id, v.thumbKey))}" alt="" onerror="this.style.visibility='hidden'" />
                           <span style="min-width:0; display:block;">
                             <span class="truncate" style="display:block; font-size:0.85rem; font-weight:600;">${esc(v.name)}</span>
-                            <span class="mut" style="display:block; font-size:0.75rem;">${fmtDur(v.durationSec)} · ${fmtBytes(v.sizeBytes)}${v.thumbCustom ? " · Thumb kustom" : ""}</span>
+                            <span class="mut mono" style="display:block; font-size:0.73rem;">${fmtDur(v.durationSec)} · ${fmtBytes(v.sizeBytes)}${v.thumbCustom ? " · Thumb kustom" : ""}</span>
                           </span>
                         </button>
                         <button type="button" class="btn btn-ghost btn-sm" data-del-video="${esc(v.id)}" data-del-name="${esc(v.name)}" aria-label="Hapus video ${esc(v.name)}">Hapus</button>
@@ -553,16 +856,186 @@
           </div>
         </section>
 
-        <div class="studio-main-flow stack" style="gap:24px;">
-          <section class="open-band" aria-labelledby="stage-dest-title">
+        <section id="stage-02" class="studio-col-mid editor-surface stack" aria-labelledby="stage-content-title" style="gap:16px; --stage-order:2;" data-motion-stage>
+          <div>
+            <h2 id="stage-content-title" class="stage-heading"><span class="stage-idx" aria-hidden="true">02</span> Konten, visibilitas, dan override</h2>
+            <p class="stage-sub">
+              ${isBatch
+                ? `Mode Batch aktif (${activeVideos.length} video): atur judul tiap video di daftar batch, lalu caption, visibilitas, dan hashtag berlaku untuk seluruh batch.`
+                : "Atur judul, caption, dan visibilitas umum, atau sesuaikan khusus per platform."}
+            </p>
+          </div>
+
+          ${isBatch ? `
+            <div class="batch-box">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:0.85rem;">Antrean Batch (<span class="mono">${activeVideos.length}</span> video)</strong>
+                <button type="button" id="btn-clear-batch" class="btn btn-ghost btn-sm">Kembali ke mode tunggal</button>
+              </div>
+              <div class="batch-list">
+                ${activeVideos.map((v, idx) => {
+                  const val = ui.batchTitles[v.id] ?? cleanTitleFromFilename(v.name);
+                  const schedDate = planned[idx];
+                  return `
+                    <div class="batch-row ${v.id === ui.selectedVideoId ? "active" : ""}">
+                      <button type="button" style="border:0; background:transparent; padding:0; flex-shrink:0;" data-select-video="${esc(v.id)}" aria-label="Pratinjau ${esc(v.name)}">
+                        <img class="thumb-sm" width="40" height="54" src="${esc(thumbUrl(v.id, v.thumbKey))}" alt="" onerror="this.style.visibility='hidden'" />
+                      </button>
+                      <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:4px;">
+                        <label class="sr-only" for="batch-title-${esc(v.id)}">Judul video ${idx + 1}</label>
+                        <input id="batch-title-${esc(v.id)}" class="input" style="min-height:44px; font-size:0.85rem;" maxlength="150" placeholder="Judul video ${idx + 1}" value="${esc(val)}" data-batch-title="${esc(v.id)}" />
+                        <div class="mut mono" style="font-size:0.72rem; display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                          <span class="truncate">${esc(v.name)}</span>
+                          <span>${schedDate ? fmtShortDateTime(schedDate) : ui.scheduleMode === "now" ? "Kirim sekarang" : "Jadwal belum disetel"}</span>
+                        </div>
+                      </div>
+                      <button type="button" class="btn btn-ghost btn-sm" data-toggle-batch="${esc(v.id)}" aria-label="Keluarkan ${esc(v.name)} dari batch">Hapus</button>
+                    </div>`;
+                }).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${selPlats.length > 0 ? `
+            <div class="tab-row" role="tablist" aria-label="Pilihan teks dan visibilitas per platform">
+              <button type="button" role="tab" aria-selected="${ui.contentTab === "default"}" class="tab-chip ${ui.contentTab === "default" ? "active" : ""}" data-ctab="default">
+                Semua platform (Default)
+              </button>
+              ${selPlats.map((pl) => {
+                const hasOv = !!(
+                  (ui.overrides[pl]?.title || "").trim() ||
+                  (ui.overrides[pl]?.caption || "").trim() ||
+                  (ui.overrides[pl]?.visibility || "").trim()
+                );
+                return `
+                  <button type="button" role="tab" aria-selected="${ui.contentTab === pl}" class="tab-chip ${ui.contentTab === pl ? "active" : ""}" data-ctab="${pl}">
+                    ${platformSvg(pl)}
+                    <span>${SPECS[pl].short}${hasOv ? " (khusus)" : ""}</span>
+                  </button>`;
+              }).join("")}
+            </div>
+          ` : ""}
+
+          ${ui.contentTab === "default" ? `
+            ${!isBatch ? `
+              <div>
+                <label class="field-label" for="inp-title">
+                  <span>Judul video</span>
+                  <span class="field-counter" id="title-counter">${ui.title.length}/100 (batas YouTube)</span>
+                </label>
+                <input id="inp-title" class="input" maxlength="150" placeholder="Contoh: Tutorial singkat setup server Rust" value="${esc(ui.title)}" />
+              </div>
+            ` : ""}
+            <div>
+              <label class="field-label" for="inp-caption">
+                <span>${isBatch ? "Caption bersama untuk semua video batch" : "Caption atau deskripsi"}</span>
+                <span class="field-counter" id="cap-counter">${ui.caption.length}/2000 karakter</span>
+              </label>
+              <textarea id="inp-caption" class="textarea" placeholder="Tulis deskripsi utama untuk seluruh platform tujuan...">${esc(ui.caption)}</textarea>
+            </div>
+            <div>
+              <span class="field-label">
+                <span>Visibilitas publikasi</span>
+                <span class="mut">Dapat ditimpa di tab platform</span>
+              </span>
+              <div class="seg-group" role="group" aria-label="Visibilitas default postingan">
+                ${GLOBAL_VIS_OPTIONS.map((opt) => `
+                  <button type="button" class="tab-chip ${ui.visibility === opt.value ? "active" : ""}" aria-pressed="${ui.visibility === opt.value}" data-global-vis="${opt.value}">
+                    ${opt.label}
+                  </button>
+                `).join("")}
+              </div>
+              <div class="vis-summary">
+                ${selPlats.length > 0
+                  ? `Hasil per platform: ${selPlats.map((pl) => {
+                      const code = resolvePlatformVisCode(pl, ui.visibility, ui.overrides[pl]?.visibility);
+                      return `${SPECS[pl].short}: ${shortVisLabel(pl, code)}`;
+                    }).join(" · ")}`
+                  : "Pilih akun tujuan di kolom kanan untuk melihat pemetaan visibilitas tiap platform."}
+              </div>
+            </div>
+          ` : `
+            <div class="uri-box stack panel-unfold" style="gap:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <strong style="font-size:0.85rem;">Pengaturan khusus ${SPECS[ui.contentTab].label}</strong>
+                <button type="button" id="btn-reset-ov" class="btn btn-ghost btn-sm">Kembali ke default</button>
+              </div>
+              ${SPECS[ui.contentTab].titleMax > 0 ? `
+                <div>
+                  <label class="field-label" for="inp-ov-title">
+                    <span>Judul khusus ${SPECS[ui.contentTab].short}</span>
+                    <span class="field-counter" id="ov-title-counter">${(ui.overrides[ui.contentTab]?.title || "").length}/${SPECS[ui.contentTab].titleMax}</span>
+                  </label>
+                  <input id="inp-ov-title" class="input" maxlength="${SPECS[ui.contentTab].titleMax}" placeholder="${esc(ui.title || "Kosongkan untuk memakai judul default")}" value="${esc(ui.overrides[ui.contentTab]?.title || "")}" />
+                </div>
+              ` : ""}
+              <div>
+                <label class="field-label" for="inp-ov-caption">
+                  <span>Caption khusus ${SPECS[ui.contentTab].short}</span>
+                  <span class="field-counter" id="ov-cap-counter">${(ui.overrides[ui.contentTab]?.caption || "").length}/${SPECS[ui.contentTab].capMax}</span>
+                </label>
+                <textarea id="inp-ov-caption" class="textarea" maxlength="${SPECS[ui.contentTab].capMax}" placeholder="${esc(ui.caption || "Kosongkan untuk memakai caption default")}">${esc(ui.overrides[ui.contentTab]?.caption || "")}</textarea>
+              </div>
+              <div>
+                <label class="field-label" for="inp-ov-vis">
+                  <span>Visibilitas khusus ${SPECS[ui.contentTab].short}</span>
+                  <span class="mut">Opsional</span>
+                </label>
+                <select id="inp-ov-vis" class="select">
+                  <option value="">Ikuti default (${esc(shortVisLabel(ui.contentTab, resolvePlatformVisCode(ui.contentTab, ui.visibility, "")))})</option>
+                  ${(PLATFORM_VIS_OPTIONS[ui.contentTab] || []).map((opt) => `
+                    <option value="${opt.value}" ${(ui.overrides[ui.contentTab]?.visibility || "") === opt.value ? "selected" : ""}>${esc(opt.label)}</option>
+                  `).join("")}
+                </select>
+              </div>
+            </div>
+          `}
+
+          <div style="border-top:1px solid var(--line); padding-top:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+              <label class="field-label" for="inp-hashtags" style="margin-bottom:0;">
+                Hashtag (<span id="tag-count" class="mono">${tags.length}</span>)
+              </label>
+              <button type="button" id="btn-toggle-preset" class="btn btn-ghost btn-sm" aria-expanded="${ui.showPresetForm}">Simpan sebagai preset</button>
+            </div>
+            <input id="inp-hashtags" class="input" placeholder="Contoh: #tutorial #coding #shorts" value="${esc(ui.hashtagInput)}" />
+
+            ${ui.showPresetForm ? `
+              <div class="panel-unfold" style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
+                <label class="sr-only" for="inp-preset-name">Nama preset hashtag</label>
+                <input id="inp-preset-name" class="input" style="flex:1; min-width:180px;" placeholder="Nama preset (contoh: Konten Edukasi)" value="${esc(ui.presetName)}" />
+                <button type="button" id="btn-save-preset" class="btn btn-sec">Simpan preset</button>
+              </div>
+            ` : ""}
+
+            ${st.presets.length > 0 ? `
+              <div class="preset-list" aria-label="Daftar preset hashtag">
+                <span class="mut" style="font-size:0.75rem;">Preset tersimpan:</span>
+                ${st.presets.map((pr) => `
+                  <span class="preset-item">
+                    <button type="button" class="preset-apply" data-apply-preset="${esc(pr.id)}" title="${esc(pr.hashtags.map((t) => "#" + t).join(" "))}">+ ${esc(pr.name)}</button>
+                    <button type="button" class="preset-del" data-del-preset="${esc(pr.id)}" aria-label="Hapus preset ${esc(pr.name)}">×</button>
+                  </span>
+                `).join("")}
+              </div>
+            ` : ""}
+          </div>
+        </section>
+
+        <div class="studio-col-right dispatch-panel">
+          <section id="stage-03" class="open-band" aria-labelledby="stage-dest-title" data-motion-stage style="--stage-order:3;">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
               <div>
-                <h2 id="stage-dest-title" class="stage-heading">2. Akun tujuan</h2>
-                <p class="stage-sub">Pilih satu atau beberapa akun platform untuk pengiriman serentak.</p>
+                <h2 id="stage-dest-title" class="stage-heading"><span class="stage-idx" aria-hidden="true">03</span> Akun tujuan</h2>
+                <p class="stage-sub">
+                  ${st.accounts.length > 0
+                    ? "Pilih akun platform untuk pengiriman serentak."
+                    : "Belum ada akun terhubung. Tambahkan lewat tombol Kredensial di pojok kanan atas."}
+                </p>
               </div>
               ${st.accounts.length > 0 ? `
                 <button type="button" id="btn-toggle-all" class="btn btn-ghost btn-sm">
-                  ${ui.pickedAccounts.size === st.accounts.length ? "Batalkan semua" : "Pilih semua"}
+                  ${ui.pickedAccounts.size === st.accounts.length ? "Batalkan" : "Pilih semua"}
                 </button>
               ` : ""}
             </div>
@@ -581,7 +1054,6 @@
                           <div class="mut" style="font-size:0.75rem;">Belum terhubung</div>
                         </div>
                       </div>
-                      <button type="button" class="btn btn-outline btn-sm" data-open-cred="${sp.provider}">Hubungkan</button>
                     </div>`;
                 }
                 return accs.map((a) => {
@@ -592,7 +1064,7 @@
                         <span class="plat-badge">${platformSvg(pl)}</span>
                         <span style="min-width:0; display:block;">
                           <span class="truncate" style="display:block; font-size:0.85rem; font-weight:600;">${esc(a.displayName || a.externalId)}</span>
-                          <span class="mut" style="display:block; font-size:0.75rem;">${sp.label} · maks ${sp.maxDur} dtk</span>
+                          <span class="mut mono" style="display:block; font-size:0.73rem;">${sp.label} · maks ${sp.maxDur} dtk</span>
                         </span>
                       </span>
                       <span class="check-box" aria-hidden="true">${sel ? "✓" : ""}</span>
@@ -602,193 +1074,118 @@
             </div>
 
             ${durWarnings.length > 0 ? `
-              <div class="alert alert-warn" role="alert" style="margin-top:14px; flex-direction:column; gap:4px;">
+              <div class="alert alert-warn panel-unfold" role="alert" style="margin-top:14px; flex-direction:column; gap:4px;">
                 <strong>Durasi video melebihi batas platform terpilih:</strong>
                 ${durWarnings.map((w) => `<div>${esc(w)}</div>`).join("")}
               </div>
             ` : ""}
           </section>
 
-          <form id="post-form" class="studio-composer stack" style="gap:20px;">
-            <section class="editor-surface stack" aria-labelledby="stage-content-title" style="gap:16px;">
-              <div>
-                <h2 id="stage-content-title" class="stage-heading">3. Konten, visibilitas, dan override</h2>
-                <p class="stage-sub">Atur judul, caption, dan visibilitas umum, atau sesuaikan khusus per platform.</p>
-              </div>
+          <section id="stage-04" class="publish-bar stack" aria-labelledby="stage-sched-title" style="gap:14px; --stage-order:4;" data-motion-stage>
+            <div>
+              <h2 id="stage-sched-title" class="stage-heading"><span class="stage-idx" aria-hidden="true">04</span> Waktu publikasi</h2>
+              <p class="stage-sub">Zona waktu perangkat: <span class="mono">${esc(tz)}</span></p>
+            </div>
 
-              ${selPlats.length > 0 ? `
-                <div class="tab-row" role="tablist" aria-label="Pilihan teks dan visibilitas per platform">
-                  <button type="button" role="tab" aria-selected="${ui.contentTab === "default"}" class="tab-chip ${ui.contentTab === "default" ? "active" : ""}" data-ctab="default">
-                    Semua platform (Default)
-                  </button>
-                  ${selPlats.map((pl) => {
-                    const hasOv = !!(
-                      (ui.overrides[pl]?.title || "").trim() ||
-                      (ui.overrides[pl]?.caption || "").trim() ||
-                      (ui.overrides[pl]?.visibility || "").trim()
-                    );
-                    return `
-                      <button type="button" role="tab" aria-selected="${ui.contentTab === pl}" class="tab-chip ${ui.contentTab === pl ? "active" : ""}" data-ctab="${pl}">
-                        ${platformSvg(pl)}
-                        <span>${SPECS[pl].short}${hasOv ? " (khusus)" : ""}</span>
-                      </button>`;
-                  }).join("")}
-                </div>
-              ` : ""}
+            <div class="seg-group" role="group" aria-label="Mode waktu pengiriman">
+              <button type="button" class="tab-chip ${ui.scheduleMode === "now" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "now"}" data-sched-mode="now">Sekarang</button>
+              <button type="button" class="tab-chip ${ui.scheduleMode === "later" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "later"}" data-sched-mode="later">Jadwal</button>
+              <button type="button" class="tab-chip ${ui.scheduleMode === "slot" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "slot"}" data-sched-mode="slot">Slot otomatis</button>
+              <button type="button" class="tab-chip ${ui.scheduleMode === "spacing" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "spacing"}" data-sched-mode="spacing">Auto-Spacing</button>
+            </div>
 
-              ${ui.contentTab === "default" ? `
-                <div>
-                  <label class="field-label" for="inp-title">
-                    <span>Judul video</span>
-                    <span class="mut" id="title-counter">${ui.title.length}/100 (batas YouTube)</span>
-                  </label>
-                  <input id="inp-title" class="input" maxlength="150" placeholder="Contoh: Tutorial singkat setup server Rust" value="${esc(ui.title)}" />
+            ${ui.scheduleMode === "later" ? `
+              <div class="uri-box stack panel-unfold" style="gap:10px;">
+                <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                  <button type="button" class="btn btn-sec btn-sm" data-quick-sched="plus1h">+1 jam</button>
+                  <button type="button" class="btn btn-sec btn-sm" data-quick-sched="tonight">Malam 19:00</button>
+                  <button type="button" class="btn btn-sec btn-sm" data-quick-sched="tmrMorning">Besok 08:00</button>
+                  <button type="button" class="btn btn-sec btn-sm" data-quick-sched="tmrNight">Besok 19:00</button>
+                  ${st.slots.length > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-quick-sched="nextSlot">Slot kosong berikutnya</button>` : ""}
                 </div>
                 <div>
-                  <label class="field-label" for="inp-caption">
-                    <span>Caption atau deskripsi</span>
-                    <span class="mut" id="cap-counter">${ui.caption.length}/2000 karakter</span>
-                  </label>
-                  <textarea id="inp-caption" class="textarea" placeholder="Tulis deskripsi utama untuk seluruh platform tujuan...">${esc(ui.caption)}</textarea>
-                </div>
-                <div>
-                  <span class="field-label">
-                    <span>Visibilitas publikasi</span>
-                    <span class="mut">Dapat ditimpa di tab platform</span>
-                  </span>
-                  <div class="seg-group" role="group" aria-label="Visibilitas default postingan">
-                    ${GLOBAL_VIS_OPTIONS.map((opt) => `
-                      <button type="button" class="tab-chip ${ui.visibility === opt.value ? "active" : ""}" aria-pressed="${ui.visibility === opt.value}" data-global-vis="${opt.value}">
-                        ${opt.label}
-                      </button>
-                    `).join("")}
-                  </div>
-                  <div class="vis-summary">
-                    ${selPlats.length > 0
-                      ? `Hasil per platform: ${selPlats.map((pl) => {
-                          const code = resolvePlatformVisCode(pl, ui.visibility, ui.overrides[pl]?.visibility);
-                          return `${SPECS[pl].short}: ${shortVisLabel(pl, code)}`;
-                        }).join(" · ")}`
-                      : "Pilih akun tujuan di atas untuk melihat pemetaan visibilitas tiap platform."}
-                  </div>
-                </div>
-              ` : `
-                <div class="uri-box stack" style="gap:12px;">
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                    <strong style="font-size:0.85rem;">Pengaturan khusus ${SPECS[ui.contentTab].label}</strong>
-                    <button type="button" id="btn-reset-ov" class="btn btn-ghost btn-sm">Kembali ke default</button>
-                  </div>
-                  ${SPECS[ui.contentTab].titleMax > 0 ? `
-                    <div>
-                      <label class="field-label" for="inp-ov-title">
-                        <span>Judul khusus ${SPECS[ui.contentTab].short}</span>
-                        <span class="mut" id="ov-title-counter">${(ui.overrides[ui.contentTab]?.title || "").length}/${SPECS[ui.contentTab].titleMax}</span>
-                      </label>
-                      <input id="inp-ov-title" class="input" maxlength="${SPECS[ui.contentTab].titleMax}" placeholder="${esc(ui.title || "Kosongkan untuk memakai judul default")}" value="${esc(ui.overrides[ui.contentTab]?.title || "")}" />
-                    </div>
-                  ` : ""}
-                  <div>
-                    <label class="field-label" for="inp-ov-caption">
-                      <span>Caption khusus ${SPECS[ui.contentTab].short}</span>
-                      <span class="mut" id="ov-cap-counter">${(ui.overrides[ui.contentTab]?.caption || "").length}/${SPECS[ui.contentTab].capMax}</span>
-                    </label>
-                    <textarea id="inp-ov-caption" class="textarea" maxlength="${SPECS[ui.contentTab].capMax}" placeholder="${esc(ui.caption || "Kosongkan untuk memakai caption default")}">${esc(ui.overrides[ui.contentTab]?.caption || "")}</textarea>
-                  </div>
-                  <div>
-                    <label class="field-label" for="inp-ov-vis">
-                      <span>Visibilitas khusus ${SPECS[ui.contentTab].short}</span>
-                      <span class="mut">Opsional</span>
-                    </label>
-                    <select id="inp-ov-vis" class="select">
-                      <option value="">Ikuti default (${esc(shortVisLabel(ui.contentTab, resolvePlatformVisCode(ui.contentTab, ui.visibility, "")))})</option>
-                      ${(PLATFORM_VIS_OPTIONS[ui.contentTab] || []).map((opt) => `
-                        <option value="${opt.value}" ${(ui.overrides[ui.contentTab]?.visibility || "") === opt.value ? "selected" : ""}>${esc(opt.label)}</option>
-                      `).join("")}
-                    </select>
-                  </div>
-                </div>
-              `}
-
-              <div style="border-top:1px solid var(--line); padding-top:14px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
-                  <label class="field-label" for="inp-hashtags" style="margin-bottom:0;">
-                    Hashtag (<span id="tag-count">${tags.length}</span>)
-                  </label>
-                  <button type="button" id="btn-toggle-preset" class="btn btn-ghost btn-sm" aria-expanded="${ui.showPresetForm}">Simpan sebagai preset</button>
-                </div>
-                <input id="inp-hashtags" class="input" placeholder="Contoh: #tutorial #coding #shorts" value="${esc(ui.hashtagInput)}" />
-
-                ${ui.showPresetForm ? `
-                  <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
-                    <label class="sr-only" for="inp-preset-name">Nama preset hashtag</label>
-                    <input id="inp-preset-name" class="input" style="flex:1; min-width:180px;" placeholder="Nama preset (contoh: Konten Edukasi)" value="${esc(ui.presetName)}" />
-                    <button type="button" id="btn-save-preset" class="btn btn-sec">Simpan preset</button>
-                  </div>
-                ` : ""}
-
-                ${st.presets.length > 0 ? `
-                  <div class="preset-list" aria-label="Daftar preset hashtag">
-                    <span class="mut" style="font-size:0.75rem;">Preset tersimpan:</span>
-                    ${st.presets.map((pr) => `
-                      <span class="preset-item">
-                        <button type="button" class="preset-apply" data-apply-preset="${esc(pr.id)}" title="${esc(pr.hashtags.map((t) => "#" + t).join(" "))}">+ ${esc(pr.name)}</button>
-                        <button type="button" class="preset-del" data-del-preset="${esc(pr.id)}" aria-label="Hapus preset ${esc(pr.name)}">×</button>
-                      </span>
-                    `).join("")}
-                  </div>
-                ` : ""}
-              </div>
-            </section>
-
-            <section class="publish-bar stack" aria-labelledby="stage-sched-title" style="gap:16px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-                <div>
-                  <h2 id="stage-sched-title" class="stage-heading">4. Waktu publikasi</h2>
-                  <p class="stage-sub">Zona waktu perangkat: ${esc(tz)}</p>
-                </div>
-                <div class="seg-group" role="group" aria-label="Mode waktu pengiriman">
-                  <button type="button" class="tab-chip ${ui.scheduleMode === "now" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "now"}" data-sched-mode="now">Kirim sekarang</button>
-                  <button type="button" class="tab-chip ${ui.scheduleMode === "later" ? "active" : ""}" aria-pressed="${ui.scheduleMode === "later"}" data-sched-mode="later">Jadwalkan</button>
+                  <label class="field-label" for="inp-sched-at">Tanggal dan jam terbit</label>
+                  <input id="inp-sched-at" type="datetime-local" class="input" value="${esc(ui.scheduleAt)}" required />
                 </div>
               </div>
+            ` : ""}
 
-              ${ui.scheduleMode === "later" ? `
-                <div class="uri-box stack" style="gap:10px;">
+            ${ui.scheduleMode === "slot" ? `
+              <div class="uri-box stack panel-unfold" style="gap:10px;">
+                ${st.slots.length === 0 ? `
+                  <div class="mut" style="font-size:0.8rem;">Belum ada slot jadwal tersimpan. Buat slot rutin agar video otomatis masuk ke jam kosong berikutnya.</div>
                   <div style="display:flex; flex-wrap:wrap; gap:8px;">
-                    <button type="button" class="btn btn-sec btn-sm" data-quick-sched="plus1h">+1 jam</button>
-                    <button type="button" class="btn btn-sec btn-sm" data-quick-sched="tonight">Malam ini 19:00</button>
-                    <button type="button" class="btn btn-sec btn-sm" data-quick-sched="tmrMorning">Besok pagi 08:00</button>
-                    <button type="button" class="btn btn-sec btn-sm" data-quick-sched="tmrNight">Besok malam 19:00</button>
+                    <button type="button" id="btn-seed-slots-studio" class="btn btn-sec btn-sm">Buat slot 12:00 & 19:00</button>
+                    <a href="/calendar" id="link-to-calendar-slots" class="btn btn-ghost btn-sm">Atur di Kalender</a>
                   </div>
-                  <div>
-                    <label class="field-label" for="inp-sched-at">Tanggal dan jam terbit</label>
-                    <input id="inp-sched-at" type="datetime-local" class="input" value="${esc(ui.scheduleAt)}" required />
+                ` : `
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                    <strong style="font-size:0.8rem;">Slot otomatis (${st.slots.length} slot aktif)</strong>
+                    <a href="/calendar" id="link-to-calendar-slots" class="btn btn-ghost btn-sm">Kelola</a>
                   </div>
-                </div>
-              ` : ""}
-
-              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-                <a href="/queue" id="link-to-queue" class="btn btn-ghost btn-sm">Buka halaman Antrean</a>
-                <button type="submit" id="btn-submit-post" class="btn btn-lg"
-                  ${!ui.selectedVideoId || ui.pickedAccounts.size === 0 || durWarnings.length > 0 ? "disabled" : ""}>
-                  ${ui.scheduleMode === "later"
-                    ? `Jadwalkan ke ${ui.pickedAccounts.size} akun`
-                    : `Publikasikan ke ${ui.pickedAccounts.size} akun`}
-                </button>
+                  ${activeVideos.length > 0 ? `
+                    <ul class="batch-preview-list">
+                      ${activeVideos.map((v, i) => `
+                        <li class="batch-preview-item">
+                          <span class="truncate">${esc(isBatch ? (ui.batchTitles[v.id] || v.name) : v.name)}</span>
+                          <span class="mono" style="flex-shrink:0;">${planned[i] ? fmtShortDateTime(planned[i]) : "Penuh"}</span>
+                        </li>
+                      `).join("")}
+                    </ul>
+                  ` : `<div class="mut" style="font-size:0.78rem;">Pilih minimal 1 video untuk melihat slot otomatis.</div>`}
+                `}
               </div>
-            </section>
-          </form>
+            ` : ""}
+
+            ${ui.scheduleMode === "spacing" ? `
+              <div class="uri-box stack panel-unfold" style="gap:10px;">
+                <div>
+                  <label class="field-label" for="inp-space-start">Mulai dari</label>
+                  <input id="inp-space-start" type="datetime-local" class="input" value="${esc(ui.spacingStart)}" required />
+                </div>
+                <div>
+                  <label class="field-label" for="sel-space-hours">Jarak antar video</label>
+                  <select id="sel-space-hours" class="select">
+                    ${SPACING_PRESETS.map((sp) => `
+                      <option value="${sp.hours}" ${Number(ui.spacingHours) === sp.hours ? "selected" : ""}>${sp.label}</option>
+                    `).join("")}
+                  </select>
+                </div>
+                ${activeVideos.length > 0 ? `
+                  <ul class="batch-preview-list">
+                    ${activeVideos.map((v, i) => `
+                      <li class="batch-preview-item">
+                        <span class="truncate">${esc(isBatch ? (ui.batchTitles[v.id] || v.name) : v.name)}</span>
+                        <span class="mono" style="flex-shrink:0;">${planned[i] ? fmtShortDateTime(planned[i]) : "-"}</span>
+                      </li>
+                    `).join("")}
+                  </ul>
+                ` : ""}
+              </div>
+            ` : ""}
+
+            <div class="stack" style="gap:8px; padding-top:4px;">
+              <button type="submit" id="btn-submit-post" class="btn btn-lg" style="width:100%;"
+                ${activeVideos.length === 0 || ui.pickedAccounts.size === 0 || durWarnings.length > 0 || slotMissing ? "disabled" : ""}>
+                ${isBatch
+                  ? ui.scheduleMode === "now"
+                    ? `Publikasikan ${activeVideos.length} video (${totalJobsToCreate} job)`
+                    : `Jadwalkan ${activeVideos.length} video (${totalJobsToCreate} job)`
+                  : ui.scheduleMode === "now"
+                    ? `Publikasikan ke ${ui.pickedAccounts.size} akun`
+                    : `Jadwalkan ke ${ui.pickedAccounts.size} akun`}
+              </button>
+              <a href="/queue" id="link-to-queue" class="btn btn-ghost btn-sm" style="width:100%;">Buka halaman Antrean</a>
+            </div>
+          </section>
         </div>
-      </div>
+      </form>
     `;
 
     bindUploadEvents();
   }
 
   function bindUploadEvents() {
-    const headCred = document.getElementById("btn-head-cred");
-    if (headCred) headCred.onclick = () => openCredentials("youtube", headCred);
-
     const privBtn = document.getElementById("btn-hide-priv");
     if (privBtn) privBtn.onclick = () => { ui.hidePrivacyBanner = true; render(); };
 
@@ -800,13 +1197,58 @@
     dz.ondrop = (e) => {
       e.preventDefault();
       dz.classList.remove("drag");
-      const f = e.dataTransfer.files?.[0];
-      if (f) uploadVideoFile(f);
+      const files = [...(e.dataTransfer.files || [])];
+      if (files.length > 0) uploadVideoFiles(files);
     };
     fi.onchange = () => {
-      const f = fi.files?.[0];
-      if (f) uploadVideoFile(f);
+      const files = [...(fi.files || [])];
+      fi.value = "";
+      if (files.length > 0) uploadVideoFiles(files);
     };
+
+    const batchAllBtn = document.getElementById("btn-batch-all");
+    if (batchAllBtn) {
+      batchAllBtn.onclick = () => {
+        if (ui.batchVideoIds.length === ui.state.videos.length) {
+          ui.batchVideoIds = [];
+        } else {
+          ui.batchVideoIds = ui.state.videos.map((v) => v.id);
+          ui.state.videos.forEach((v) => {
+            if (!ui.batchTitles[v.id]) ui.batchTitles[v.id] = cleanTitleFromFilename(v.name);
+          });
+        }
+        render();
+      };
+    }
+
+    const clearBatchBtn = document.getElementById("btn-clear-batch");
+    if (clearBatchBtn) {
+      clearBatchBtn.onclick = () => {
+        ui.batchVideoIds = [];
+        render();
+      };
+    }
+
+    document.querySelectorAll("[data-toggle-batch]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.getAttribute("data-toggle-batch");
+        const idx = ui.batchVideoIds.indexOf(id);
+        if (idx >= 0) {
+          ui.batchVideoIds.splice(idx, 1);
+        } else {
+          ui.batchVideoIds.push(id);
+          const v = ui.state.videos.find((x) => x.id === id);
+          if (v && !ui.batchTitles[id]) ui.batchTitles[id] = cleanTitleFromFilename(v.name);
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-batch-title]").forEach((inp) => {
+      inp.oninput = () => {
+        ui.batchTitles[inp.getAttribute("data-batch-title")] = inp.value;
+      };
+    });
 
     const thumbBtn = document.getElementById("btn-upload-thumb");
     const thumbInp = document.getElementById("thumb-file-input");
@@ -868,10 +1310,6 @@
         else ui.pickedAccounts.add(id);
         render();
       };
-    });
-
-    document.querySelectorAll("[data-open-cred]").forEach((btn) => {
-      btn.onclick = () => openCredentials(btn.getAttribute("data-open-cred"), btn);
     });
 
     document.querySelectorAll("[data-ctab]").forEach((btn) => {
@@ -1012,6 +1450,16 @@
     document.querySelectorAll("[data-quick-sched]").forEach((btn) => {
       btn.onclick = () => {
         const kind = btn.getAttribute("data-quick-sched");
+        if (kind === "nextSlot") {
+          const next = computeNextFreeSlots(1, ui.state.jobs, ui.state.slots);
+          if (next.length > 0) {
+            ui.scheduleAt = toLocalDt(next[0]);
+            render();
+          } else {
+            notify("bad", "Belum ada slot kosong yang tersedia");
+          }
+          return;
+        }
         const d = new Date();
         if (kind === "plus1h") d.setHours(d.getHours() + 1);
         else if (kind === "tonight") {
@@ -1030,7 +1478,29 @@
     });
 
     const inpSched = document.getElementById("inp-sched-at");
-    if (inpSched) inpSched.onchange = () => { ui.scheduleAt = inpSched.value; };
+    if (inpSched) inpSched.onchange = () => { ui.scheduleAt = inpSched.value; render(); };
+
+    const inpSpaceStart = document.getElementById("inp-space-start");
+    if (inpSpaceStart) inpSpaceStart.onchange = () => { ui.spacingStart = inpSpaceStart.value; render(); };
+
+    const selSpaceHours = document.getElementById("sel-space-hours");
+    if (selSpaceHours) {
+      selSpaceHours.onchange = () => {
+        ui.spacingHours = Number(selSpaceHours.value) || 24;
+        render();
+      };
+    }
+
+    const seedStudioBtn = document.getElementById("btn-seed-slots-studio");
+    if (seedStudioBtn) seedStudioBtn.onclick = () => seedDefaultSlots();
+
+    const calSlotsLink = document.getElementById("link-to-calendar-slots");
+    if (calSlotsLink) {
+      calSlotsLink.onclick = (e) => {
+        e.preventDefault();
+        navigate("/calendar");
+      };
+    }
 
     const queueLink = document.getElementById("link-to-queue");
     if (queueLink) {
@@ -1042,10 +1512,24 @@
 
     document.getElementById("post-form").onsubmit = async (e) => {
       e.preventDefault();
+      const activeVideos = getActiveVideos();
+      if (activeVideos.length === 0) {
+        notify("bad", "Pilih minimal satu video terlebih dahulu");
+        return;
+      }
       if (ui.scheduleMode === "later" && !ui.scheduleAt) {
         notify("bad", "Pilih tanggal dan waktu jadwal terlebih dahulu");
         return;
       }
+      if (ui.scheduleMode === "spacing" && !ui.spacingStart) {
+        ui.spacingStart = defaultSpacingStart();
+      }
+      const planned = computePlannedSchedules(activeVideos);
+      if (ui.scheduleMode === "slot" && planned.length < activeVideos.length) {
+        notify("bad", "Slot jadwal otomatis belum mencukupi. Tambahkan slot di halaman Kalender.");
+        return;
+      }
+
       const btn = document.getElementById("btn-submit-post");
       btn.disabled = true;
       try {
@@ -1059,30 +1543,55 @@
             };
           }
         }
-        const r = await fetch("/api/posts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            videoId: ui.selectedVideoId,
-            accountIds: [...ui.pickedAccounts],
-            title: ui.title.trim() || undefined,
-            caption: ui.caption.trim() || undefined,
-            visibility: ui.visibility || undefined,
-            hashtags: parsedHashtags(),
-            scheduleAt: ui.scheduleMode === "later" ? new Date(ui.scheduleAt).toISOString() : null,
-            overrides: cleanOverrides,
-          }),
-        });
+
+        const isBatch = ui.batchVideoIds.length > 0;
+        let r;
+        if (isBatch) {
+          const items = activeVideos.map((v, i) => ({
+            videoId: v.id,
+            title: (ui.batchTitles[v.id] ?? cleanTitleFromFilename(v.name)).trim() || undefined,
+            scheduleAt: planned[i] ? planned[i].toISOString() : null,
+          }));
+          r = await fetch("/api/posts/batch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              items,
+              accountIds: [...ui.pickedAccounts],
+              caption: ui.caption.trim() || undefined,
+              visibility: ui.visibility || undefined,
+              hashtags: parsedHashtags(),
+              overrides: cleanOverrides,
+            }),
+          });
+        } else {
+          r = await fetch("/api/posts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              videoId: activeVideos[0].id,
+              accountIds: [...ui.pickedAccounts],
+              title: ui.title.trim() || undefined,
+              caption: ui.caption.trim() || undefined,
+              visibility: ui.visibility || undefined,
+              hashtags: parsedHashtags(),
+              scheduleAt: planned[0] ? planned[0].toISOString() : null,
+              overrides: cleanOverrides,
+            }),
+          });
+        }
+
         const j = await r.json().catch(() => ({}));
         if (r.ok) {
           notify("ok", `${j.jobIds.length} antrean berhasil dibuat`);
           ui.pickedAccounts.clear();
+          ui.batchVideoIds = [];
           ui.title = "";
           ui.caption = "";
           ui.overrides = {};
           ui.scheduleMode = "now";
           ui.scheduleAt = "";
-          await refreshState();
+          await refreshState(true);
           navigate("/queue");
         } else {
           notify("bad", j.error || "Gagal membuat antrean");
@@ -1095,37 +1604,89 @@
     };
   }
 
-  function uploadVideoFile(file) {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/videos");
-    xhr.setRequestHeader("x-filename", encodeURIComponent(file.name));
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) {
-        ui.uploadProgress = Math.round((e.loaded / e.total) * 100);
-        render();
-      }
-    };
-    xhr.onload = async () => {
-      ui.uploadProgress = null;
-      const j = JSON.parse(xhr.responseText || "{}");
-      if (xhr.status === 200) {
-        ui.selectedVideoId = j.id;
-        notify("ok", `Video "${file.name}" berhasil diunggah`);
-        await refreshState();
-        render();
-      } else {
-        notify("bad", j.error || "Upload video gagal");
-        render();
-      }
-    };
-    xhr.onerror = () => {
-      ui.uploadProgress = null;
-      notify("bad", "Gagal mengunggah video");
+  function uploadSingleVideo(file, onProgress) {
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/videos");
+      xhr.setRequestHeader("x-filename", encodeURIComponent(file.name));
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) {
+          onProgress(Math.round((e.loaded / e.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        const j = JSON.parse(xhr.responseText || "{}");
+        if (xhr.status === 200) resolve({ ok: true, video: j });
+        else resolve({ ok: false, error: j.error || "Upload video gagal" });
+      };
+      xhr.onerror = () => resolve({ ok: false, error: "Gagal mengunggah video" });
+      xhr.send(file);
+    });
+  }
+
+  async function uploadVideoFiles(files) {
+    if (!files || files.length === 0) return;
+    const total = files.length;
+    const uploaded = [];
+    const failures = [];
+
+    for (let i = 0; i < total; i++) {
+      const f = files[i];
+      ui.uploadBatchInfo = total > 1 ? { idx: i + 1, total, name: f.name } : null;
+      ui.uploadProgress = 0;
       render();
-    };
-    ui.uploadProgress = 0;
+      const res = await uploadSingleVideo(f, (pct) => {
+        ui.uploadProgress = pct;
+        render();
+      });
+      if (res.ok && res.video?.id) {
+        uploaded.push(res.video);
+      } else {
+        failures.push(`${f.name}: ${res.error}`);
+      }
+    }
+
+    ui.uploadProgress = null;
+    ui.uploadBatchInfo = null;
+
+    if (uploaded.length > 0) {
+      ui.selectedVideoId = uploaded[0].id;
+      if (total > 1) {
+        for (const v of uploaded) {
+          if (!ui.batchVideoIds.includes(v.id)) ui.batchVideoIds.push(v.id);
+          if (!ui.batchTitles[v.id]) ui.batchTitles[v.id] = cleanTitleFromFilename(v.name);
+        }
+        if (ui.scheduleMode === "now") {
+          ui.scheduleMode = (ui.state?.slots?.length || 0) > 0 ? "slot" : "spacing";
+          if (!ui.spacingStart) ui.spacingStart = defaultSpacingStart();
+        }
+      }
+      if (failures.length === 0) {
+        notify("ok", uploaded.length === 1
+          ? `Video "${uploaded[0].name}" berhasil diunggah`
+          : `${uploaded.length} video berhasil diunggah dan masuk ke antrean Batch`);
+      } else {
+        notify("bad", `${uploaded.length} berhasil, ${failures.length} gagal (${failures[0]})`);
+      }
+      await refreshState(true);
+      render();
+    } else if (failures.length > 0) {
+      notify("bad", failures[0]);
+      render();
+    }
+  }
+
+  async function seedDefaultSlots() {
+    for (const [hhmm, label] of [["12:00", "Siang"], ["19:00", "Malam"]]) {
+      await fetch("/api/slots", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dayOfWeek: -1, timeHhmm: hhmm, label }),
+      });
+    }
+    notify("ok", "Slot harian 12:00 dan 19:00 berhasil ditambahkan");
+    await refreshState(true);
     render();
-    xhr.send(file);
   }
 
   async function uploadThumbFile(videoId, file) {
@@ -1212,7 +1773,7 @@
     ];
 
     root.innerHTML = `
-      <div class="page-head">
+      <div class="page-head" data-motion-stage style="--stage-order:0;">
         <div>
           <h1 class="page-title">Antrean dan Riwayat Publikasi</h1>
           <p class="page-sub">Diperbarui otomatis setiap 5 detik saat worker memproses pengiriman di latar belakang.</p>
@@ -1220,17 +1781,18 @@
         <a href="/" id="btn-go-upload" class="btn">Buat upload baru</a>
       </div>
 
-      <div class="stack" style="padding:20px 0 48px; gap:18px;">
-        <div class="seg-group" role="tablist" aria-label="Filter status antrean">
+      <div class="stack" style="padding:24px 0 56px; gap:20px;">
+        <div class="seg-group" role="tablist" aria-label="Filter status antrean" data-motion-stage style="--stage-order:1;">
           ${filters.map(([id, label, cnt]) => `
             <button type="button" role="tab" aria-selected="${ui.queueFilter === id}" class="tab-chip ${ui.queueFilter === id ? "active" : ""}" data-qfilter="${id}">
-              ${label} (${cnt})
+              <span>${label}</span>
+              <span class="mono">(${cnt})</span>
             </button>
           `).join("")}
         </div>
 
         ${list.length === 0 ? `
-          <div class="queue-empty">
+          <div class="queue-empty" data-motion-stage style="--stage-order:2;">
             <div style="font-weight:700;">Belum ada pengiriman pada filter ini</div>
             <p class="mut" style="font-size:0.85rem; margin:6px 0 16px;">
               ${jobs.length === 0
@@ -1240,13 +1802,13 @@
             ${jobs.length === 0 ? `<a href="/" id="btn-empty-upload" class="btn btn-outline">Buka Studio Upload</a>` : ""}
           </div>
         ` : `
-          <div class="queue-ledger">
+          <div class="queue-ledger" data-motion-stage style="--stage-order:2;">
             ${list.map((j) => {
               const sp = SPECS[j.platform] || SPECS.youtube;
               const fr = describeError(j.error);
               const showRaw = ui.expandedErrors.has(j.id);
               return `
-                <article class="queue-row">
+                <article class="queue-row reveal-row">
                   <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:14px;">
                     <div style="display:flex; align-items:flex-start; gap:12px; min-width:0;">
                       <img class="thumb-sm" width="40" height="54" src="${esc(thumbUrl(j.videoId, j.thumbKey))}" alt="" onerror="this.style.visibility='hidden'" />
@@ -1256,10 +1818,10 @@
                           <span class="mut" style="font-size:0.8125rem;">${esc(j.account || "-")}</span>
                           ${statusBadge(j)}
                           ${j.visibility ? `<span class="badge">${esc(shortVisLabel(j.platform, j.visibility))}</span>` : ""}
-                          ${j.attempts > 0 && j.status !== "published" ? `<span class="mut" style="font-size:0.75rem;">Percobaan ${j.attempts}/3</span>` : ""}
+                          ${j.attempts > 0 && j.status !== "published" ? `<span class="mut mono" style="font-size:0.74rem;">Percobaan ${j.attempts}/3</span>` : ""}
                         </div>
                         <h2 class="truncate" style="margin:6px 0 2px; font-size:0.95rem; font-weight:700;">${esc(j.title || j.video)}</h2>
-                        <div class="mut" style="font-size:0.78rem;">
+                        <div class="mut mono" style="font-size:0.75rem;">
                           File: ${esc(j.video)}
                           ${j.scheduleAt ? ` · Jadwal: ${esc(new Date(j.scheduleAt).toLocaleString())}` : ""}
                           ${j.publishedAt ? ` · Terbit: ${esc(new Date(j.publishedAt).toLocaleString())}` : ""}
@@ -1268,7 +1830,7 @@
                     </div>
 
                     <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
-                      ${j.publishedUrl ? `<a class="btn btn-ok btn-sm" href="${esc(j.publishedUrl)}" target="_blank" rel="noreferrer">Buka postingan</a>` : ""}
+                      ${j.publishedUrl ? `<a class="btn btn-ok btn-sm" href="${esc(j.publishedUrl)}" target="_blank" rel="noopener noreferrer">Buka postingan</a>` : ""}
                       ${j.status === "failed" || j.status === "cancelled" ? `<button type="button" class="btn btn-sm" data-job-act="retry" data-job-id="${esc(j.id)}">Ulangi</button>` : ""}
                       ${j.status === "queued" ? `<button type="button" class="btn btn-outline btn-sm" data-job-act="cancel" data-job-id="${esc(j.id)}">Batalkan</button>` : ""}
                     </div>
@@ -1286,7 +1848,7 @@
                           ${j.error ? `<button type="button" class="btn btn-ghost btn-sm" data-toggle-raw="${esc(j.id)}" aria-expanded="${showRaw}">${showRaw ? "Tutup detail" : "Detail teknis"}</button>` : ""}
                         </div>
                       </div>
-                      ${showRaw && j.error ? `<pre style="margin:8px 0 0; padding:10px; background:var(--bg); color:var(--fg); border:1px solid var(--border); border-radius:6px; overflow-x:auto; font-size:0.75rem;">${esc(j.error)}</pre>` : ""}
+                      ${showRaw && j.error ? `<pre class="panel-unfold" style="margin:8px 0 0; padding:10px; background:var(--bg); color:var(--fg); border:1px solid var(--border); border-radius:2px; overflow-x:auto; font-size:0.75rem;">${esc(j.error)}</pre>` : ""}
                     </div>
                   ` : ""}
                 </article>`;
@@ -1333,6 +1895,331 @@
         } else {
           const j = await r.json().catch(() => ({}));
           notify("bad", j.error || "Gagal memperbarui status job");
+        }
+      };
+    });
+  }
+
+  function renderCalendar(root) {
+    const st = ui.state;
+    const year = ui.calYear;
+    const month = ui.calMonth;
+    const todayKey = toLocalDateKey(new Date());
+    const todayMidnight = new Date();
+    todayMidnight.setHours(0, 0, 0, 0);
+
+    const jobsByDay = new Map();
+    for (const j of st.jobs) {
+      const refIso = j.scheduleAt || j.publishedAt || j.createdAt;
+      if (!refIso) continue;
+      const d = new Date(refIso);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = toLocalDateKey(d);
+      if (!jobsByDay.has(key)) jobsByDay.set(key, []);
+      jobsByDay.get(key).push({ job: j, date: d });
+    }
+
+    const firstOfMonth = new Date(year, month, 1);
+    const startOffset = (firstOfMonth.getDay() + 6) % 7;
+    const gridStart = new Date(year, month, 1 - startOffset);
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+      const key = toLocalDateKey(d);
+      const dayItems = jobsByDay.get(key) || [];
+      const dow = (d.getDay() + 6) % 7;
+      const isFutureOrToday = d.getTime() >= todayMidnight.getTime();
+      const slotTimes = isFutureOrToday
+        ? [...new Set((st.slots || []).filter((s) => s.dayOfWeek === -1 || s.dayOfWeek === dow).map((s) => s.timeHhmm))]
+        : [];
+      const queuedCount = dayItems.filter((x) => x.job.status === "queued" || x.job.status === "processing").length;
+      const pubCount = dayItems.filter((x) => x.job.status === "published").length;
+      const failCount = dayItems.filter((x) => x.job.status === "failed").length;
+      const freeSlotCount = Math.max(0, slotTimes.length - queuedCount);
+
+      cells.push({
+        date: d,
+        key,
+        inMonth: d.getMonth() === month,
+        isToday: key === todayKey,
+        isSelected: key === ui.calSelectedDate,
+        queuedCount,
+        pubCount,
+        failCount,
+        freeSlotCount,
+      });
+    }
+
+    const selectedItems = (jobsByDay.get(ui.calSelectedDate) || []).sort((a, b) => a.date.getTime() - b.date.getTime());
+    const [sy, sm, sd] = ui.calSelectedDate.split("-").map(Number);
+    const selectedDateObj = new Date(sy || year, (sm || 1) - 1, sd || 1);
+    const selDow = DAY_NAMES[(selectedDateObj.getDay() + 6) % 7];
+    const selectedLabel = `${selDow}, ${selectedDateObj.getDate()} ${MONTH_NAMES[selectedDateObj.getMonth()]} ${selectedDateObj.getFullYear()}`;
+    const nextFiveSlots = computeNextFreeSlots(5, st.jobs, st.slots);
+
+    const dayLabel = (dow) => (dow === -1 ? "Setiap hari" : DAY_NAMES[dow] || "-");
+
+    root.innerHTML = `
+      <div class="page-head" data-motion-stage style="--stage-order:0;">
+        <div>
+          <h1 class="page-title">Kalender dan Slot Jadwal</h1>
+          <p class="page-sub">Pantau distribusi publikasi bulanan dan atur jam slot otomatis untuk pengiriman tunggal maupun batch.</p>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <button type="button" id="btn-cal-prev" class="btn btn-outline btn-sm" aria-label="Bulan sebelumnya">Sebelumnya</button>
+          <button type="button" id="btn-cal-today" class="btn btn-sec btn-sm">Hari ini</button>
+          <button type="button" id="btn-cal-next" class="btn btn-outline btn-sm" aria-label="Bulan berikutnya">Berikutnya</button>
+          <a href="/" id="btn-cal-upload" class="btn btn-sm">Buat upload</a>
+        </div>
+      </div>
+
+      <div class="cal-layout">
+        <div class="stack" style="gap:20px; min-width:0;">
+          <section class="editor-surface" aria-labelledby="cal-month-heading" data-motion-stage style="--stage-order:1;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+              <h2 id="cal-month-heading" class="stage-heading">${MONTH_NAMES[month]} <span class="mono">${year}</span></h2>
+              <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:0.72rem;">
+                <span class="cal-pill queued">Terjadwal</span>
+                <span class="cal-pill published">Terbit</span>
+                <span class="cal-pill failed">Gagal</span>
+                <span class="cal-pill slot">Slot kosong</span>
+              </div>
+            </div>
+
+            <div class="cal-weekdays" aria-hidden="true">
+              ${DAY_SHORT.map((d) => `<div class="cal-weekday">${d}</div>`).join("")}
+            </div>
+            <div class="cal-grid" role="grid" aria-label="Kalender publikasi ${MONTH_NAMES[month]} ${year}">
+              ${cells.map((c) => `
+                <button type="button" class="cal-cell ${c.inMonth ? "" : "other-month"} ${c.isToday ? "today" : ""} ${c.isSelected ? "selected" : ""}"
+                  data-cal-day="${c.key}" aria-pressed="${c.isSelected}" aria-label="${c.date.getDate()} ${MONTH_NAMES[c.date.getMonth()]} ${c.date.getFullYear()}">
+                  <span class="cal-day-num">${c.date.getDate()}</span>
+                  <span class="cal-pills">
+                    ${c.queuedCount > 0 ? `<span class="cal-pill queued">${c.queuedCount} antre</span>` : ""}
+                    ${c.pubCount > 0 ? `<span class="cal-pill published">${c.pubCount} terbit</span>` : ""}
+                    ${c.failCount > 0 ? `<span class="cal-pill failed">${c.failCount} gagal</span>` : ""}
+                    ${c.freeSlotCount > 0 ? `<span class="cal-pill slot">+${c.freeSlotCount} slot</span>` : ""}
+                  </span>
+                </button>
+              `).join("")}
+            </div>
+          </section>
+
+          <section class="editor-surface stack" aria-labelledby="cal-detail-heading" style="gap:14px; --stage-order:2;" data-motion-stage>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 id="cal-detail-heading" class="stage-heading">${esc(selectedLabel)}</h2>
+                <p class="stage-sub">${selectedItems.length} publikasi pada tanggal ini.</p>
+              </div>
+              <button type="button" id="btn-sched-on-day" class="btn btn-outline btn-sm">Jadwalkan video di tanggal ini</button>
+            </div>
+
+            ${selectedItems.length === 0 ? `
+              <div class="queue-empty" style="padding:28px 16px;">
+                <div style="font-weight:700;">Belum ada publikasi pada tanggal ini</div>
+                <p class="mut" style="font-size:0.82rem; margin:6px 0 0;">Klik tombol di atas untuk membuka Studio dengan tanggal ini sudah terisi.</p>
+              </div>
+            ` : `
+              <div class="queue-ledger">
+                ${selectedItems.map(({ job: j, date }) => {
+                  const sp = SPECS[j.platform] || SPECS.youtube;
+                  const canResched = j.status === "queued" || j.status === "failed" || j.status === "cancelled";
+                  return `
+                    <article class="queue-row">
+                      <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;">
+                        <div style="display:flex; align-items:flex-start; gap:12px; min-width:0; flex:1;">
+                          <img class="thumb-sm" width="40" height="54" src="${esc(thumbUrl(j.videoId, j.thumbKey))}" alt="" onerror="this.style.visibility='hidden'" />
+                          <div style="min-width:0;">
+                            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+                              <span class="badge">${platformSvg(j.platform)} ${sp.short}</span>
+                              <span class="badge ${j.status === "published" ? "badge-ok" : j.status === "failed" ? "badge-bad" : j.status === "queued" ? "badge-warn" : ""}">${esc(j.status)}</span>
+                              <span class="mut mono" style="font-size:0.78rem;">${esc(date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</span>
+                            </div>
+                            <h3 class="truncate" style="margin:6px 0 2px; font-size:0.92rem; font-weight:700;">${esc(j.title || j.video)}</h3>
+                            <div class="mut" style="font-size:0.78rem;">Akun: ${esc(j.account || "-")}</div>
+                          </div>
+                        </div>
+
+                        ${canResched ? `
+                          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+                            <label class="sr-only" for="resched-${esc(j.id)}">Ubah jadwal ${esc(j.title || j.video)}</label>
+                            <input id="resched-${esc(j.id)}" type="datetime-local" class="input" style="width:auto; min-width:190px;" value="${esc(toLocalDt(date))}" />
+                            <button type="button" class="btn btn-sec btn-sm" data-resched-job="${esc(j.id)}">Ubah jadwal</button>
+                          </div>
+                        ` : j.publishedUrl ? `
+                          <a class="btn btn-ok btn-sm" href="${esc(j.publishedUrl)}" target="_blank" rel="noreferrer">Buka postingan</a>
+                        ` : ""}
+                      </div>
+                    </article>`;
+                }).join("")}
+              </div>
+            `}
+          </section>
+        </div>
+
+        <aside class="dispatch-panel" aria-labelledby="slot-panel-heading" data-motion-stage style="--stage-order:2;">
+          <div>
+            <h2 id="slot-panel-heading" class="stage-heading"><span class="stage-idx" aria-hidden="true">SLOT</span> Slot Jadwal Otomatis</h2>
+            <p class="stage-sub">Tentukan jam tayang rutin. Mode <strong>Slot otomatis</strong> di Studio akan mengisi jam kosong secara berurutan tanpa bentrok.</p>
+          </div>
+
+          <form id="slot-form" class="stack" style="gap:12px;">
+            <div>
+              <label class="field-label" for="sel-slot-day">Hari</label>
+              <select id="sel-slot-day" class="select">
+                <option value="-1" ${Number(ui.slotDay) === -1 ? "selected" : ""}>Setiap hari</option>
+                ${DAY_NAMES.map((nm, idx) => `<option value="${idx}" ${Number(ui.slotDay) === idx ? "selected" : ""}>${nm}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="inp-slot-time">Jam lokal</label>
+              <input id="inp-slot-time" type="time" class="input" value="${esc(ui.slotTime)}" required />
+            </div>
+            <div>
+              <label class="field-label" for="inp-slot-label">Label (opsional)</label>
+              <input id="inp-slot-label" class="input" maxlength="40" placeholder="Contoh: Prime time malam" value="${esc(ui.slotLabel)}" />
+            </div>
+            <button type="submit" class="btn" style="width:100%;">Tambah slot jadwal</button>
+          </form>
+
+          ${st.slots.length === 0 ? `
+            <div class="uri-box stack" style="gap:10px;">
+              <div class="mut" style="font-size:0.8rem;">Belum ada slot jadwal rutin.</div>
+              <button type="button" id="btn-seed-slots-cal" class="btn btn-sec btn-sm" style="width:100%;">Isi slot populer (12:00 & 19:00 setiap hari)</button>
+            </div>
+          ` : `
+            <div class="stack" style="gap:8px; border-top:1px solid var(--line); padding-top:14px;">
+              <div style="font-size:0.82rem; font-weight:700;">Slot aktif (<span class="mono">${st.slots.length}</span>)</div>
+              ${st.slots.map((s) => `
+                <div class="slot-row">
+                  <div style="min-width:0;">
+                    <div class="mono" style="font-weight:700; font-size:0.88rem;">${esc(s.timeHhmm)} · ${esc(dayLabel(s.dayOfWeek))}</div>
+                    ${s.label ? `<div class="mut truncate" style="font-size:0.75rem;">${esc(s.label)}</div>` : ""}
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" data-del-slot="${esc(s.id)}" aria-label="Hapus slot ${esc(s.timeHhmm)}">Hapus</button>
+                </div>
+              `).join("")}
+            </div>
+
+            <div class="stack" style="gap:6px; border-top:1px solid var(--line); padding-top:14px;">
+              <div style="font-size:0.82rem; font-weight:700;">5 slot kosong berikutnya</div>
+              <ul class="batch-preview-list">
+                ${nextFiveSlots.map((d, idx) => `
+                  <li class="batch-preview-item">
+                    <span class="mut">Slot #${idx + 1}</span>
+                    <span class="mono">${fmtShortDateTime(d)}</span>
+                  </li>
+                `).join("")}
+              </ul>
+            </div>
+          `}
+        </aside>
+      </div>
+    `;
+
+    document.getElementById("btn-cal-prev").onclick = () => {
+      const d = new Date(ui.calYear, ui.calMonth - 1, 1);
+      ui.calYear = d.getFullYear();
+      ui.calMonth = d.getMonth();
+      render();
+    };
+    document.getElementById("btn-cal-next").onclick = () => {
+      const d = new Date(ui.calYear, ui.calMonth + 1, 1);
+      ui.calYear = d.getFullYear();
+      ui.calMonth = d.getMonth();
+      render();
+    };
+    document.getElementById("btn-cal-today").onclick = () => {
+      const now = new Date();
+      ui.calYear = now.getFullYear();
+      ui.calMonth = now.getMonth();
+      ui.calSelectedDate = toLocalDateKey(now);
+      render();
+    };
+    document.getElementById("btn-cal-upload").onclick = (e) => {
+      e.preventDefault();
+      navigate("/");
+    };
+
+    document.querySelectorAll("[data-cal-day]").forEach((btn) => {
+      btn.onclick = () => {
+        ui.calSelectedDate = btn.getAttribute("data-cal-day");
+        render();
+      };
+    });
+
+    document.getElementById("btn-sched-on-day").onclick = () => {
+      const [y, m, d] = ui.calSelectedDate.split("-").map(Number);
+      const target = new Date(y, m - 1, d, 19, 0, 0, 0);
+      ui.scheduleMode = "later";
+      ui.scheduleAt = toLocalDt(target);
+      navigate("/");
+    };
+
+    document.querySelectorAll("[data-resched-job]").forEach((btn) => {
+      btn.onclick = async () => {
+        const jid = btn.getAttribute("data-resched-job");
+        const inp = document.getElementById(`resched-${jid}`);
+        if (!inp || !inp.value) {
+          notify("bad", "Pilih tanggal dan jam baru terlebih dahulu");
+          return;
+        }
+        const r = await fetch(`/api/jobs/${encodeURIComponent(jid)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "reschedule", scheduleAt: new Date(inp.value).toISOString() }),
+        });
+        if (r.ok) {
+          notify("ok", "Jadwal publikasi diperbarui");
+          await refreshState(true);
+          render();
+        } else {
+          const j = await r.json().catch(() => ({}));
+          notify("bad", j.error || "Gagal mengubah jadwal");
+        }
+      };
+    });
+
+    const selDay = document.getElementById("sel-slot-day");
+    const inpTime = document.getElementById("inp-slot-time");
+    const inpLbl = document.getElementById("inp-slot-label");
+    if (selDay) selDay.onchange = () => { ui.slotDay = Number(selDay.value); };
+    if (inpTime) inpTime.onchange = () => { ui.slotTime = inpTime.value; };
+    if (inpLbl) inpLbl.oninput = () => { ui.slotLabel = inpLbl.value; };
+
+    document.getElementById("slot-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const r = await fetch("/api/slots", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dayOfWeek: Number(ui.slotDay),
+          timeHhmm: ui.slotTime,
+          label: ui.slotLabel.trim() || undefined,
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) {
+        ui.slotLabel = "";
+        notify("ok", "Slot jadwal berhasil disimpan");
+        await refreshState(true);
+        render();
+      } else {
+        notify("bad", j.error || "Gagal menyimpan slot");
+      }
+    };
+
+    const seedCalBtn = document.getElementById("btn-seed-slots-cal");
+    if (seedCalBtn) seedCalBtn.onclick = () => seedDefaultSlots();
+
+    document.querySelectorAll("[data-del-slot]").forEach((btn) => {
+      btn.onclick = async () => {
+        const sid = btn.getAttribute("data-del-slot");
+        const r = await fetch(`/api/slots/${encodeURIComponent(sid)}`, { method: "DELETE" });
+        if (r.ok) {
+          notify("ok", "Slot jadwal dihapus");
+          await refreshState(true);
+          render();
         }
       };
     });
@@ -1410,7 +2297,7 @@
     ];
 
     root.innerHTML = `
-      <div class="page-head">
+      <div class="page-head" data-motion-stage style="--stage-order:0;">
         <div>
           <h1 class="page-title">Performa Video</h1>
           <p class="page-sub">Cek jumlah tayangan, suka, dan komentar video yang sudah terbit di setiap platform.</p>
@@ -1420,8 +2307,8 @@
         </button>
       </div>
 
-      <div class="stack" style="padding:16px 0 48px; gap:18px;">
-        <section class="perf-summary" aria-label="Ringkasan performa video terbit">
+      <div class="stack" style="padding:20px 0 56px; gap:20px;">
+        <section class="perf-summary" aria-label="Ringkasan performa video terbit" data-motion-stage style="--stage-order:1;">
           <div class="perf-sum-cell lead">
             <div class="perf-sum-lbl">Video terbit</div>
             <div class="perf-sum-val">${fmtNum(filtered.length)}</div>
@@ -1440,11 +2327,12 @@
           </div>
         </section>
 
-        <div class="perf-toolbar">
+        <div class="perf-toolbar" data-motion-stage style="--stage-order:2;">
           <div class="seg-group" role="tablist" aria-label="Filter platform performa">
             ${platFilters.map(([id, label, cnt]) => `
               <button type="button" role="tab" aria-selected="${ui.analyticsPlatform === id}" class="tab-chip ${ui.analyticsPlatform === id ? "active" : ""}" data-pfilter="${id}">
-                ${label} (${cnt})
+                <span>${label}</span>
+                <span class="mono">(${cnt})</span>
               </button>
             `).join("")}
           </div>
@@ -1461,7 +2349,7 @@
         </div>
 
         ${sorted.length === 0 ? `
-          <div class="queue-empty">
+          <div class="queue-empty" data-motion-stage style="--stage-order:3;">
             <div style="font-weight:700;">Belum ada video terbit pada filter ini</div>
             <p class="mut" style="font-size:0.85rem; margin:6px 0 16px;">
               ${published.length === 0
@@ -1471,13 +2359,13 @@
             ${published.length === 0 ? `<a href="/" id="btn-perf-upload" class="btn btn-outline">Buka Studio Upload</a>` : ""}
           </div>
         ` : `
-          <div class="queue-ledger">
+          <div class="queue-ledger" data-motion-stage style="--stage-order:3;">
             ${sorted.map((j) => {
               const sp = SPECS[j.platform] || SPECS.youtube;
               const isRowBusy = ui.analyticsBusy || ui.analyticsBusyJob === j.id;
               const hasShares = j.shares !== null && j.shares !== undefined;
               return `
-                <article class="queue-row">
+                <article class="queue-row reveal-row">
                   <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:14px;">
                     <div style="display:flex; align-items:flex-start; gap:12px; min-width:0; flex:1;">
                       <img class="thumb-sm" width="40" height="54" src="${esc(thumbUrl(j.videoId, j.thumbKey))}" alt="" onerror="this.style.visibility='hidden'" />
@@ -1488,7 +2376,7 @@
                           ${j.visibility ? `<span class="badge">${esc(shortVisLabel(j.platform, j.visibility))}</span>` : ""}
                         </div>
                         <h2 class="truncate" style="margin:6px 0 2px; font-size:0.95rem; font-weight:700;">${esc(j.title || j.video)}</h2>
-                        <div class="mut" style="font-size:0.78rem;">
+                        <div class="mut mono" style="font-size:0.75rem;">
                           Terbit: ${esc(new Date(j.publishedAt || j.createdAt).toLocaleString())}
                           ${j.metricsUpdatedAt ? ` · Cek terakhir: ${esc(new Date(j.metricsUpdatedAt).toLocaleString())}` : " · Belum pernah dicek"}
                         </div>
@@ -1521,7 +2409,7 @@
                         <button type="button" class="btn btn-outline btn-sm" data-refresh-job="${esc(j.id)}" ${isRowBusy ? "disabled" : ""}>
                           ${ui.analyticsBusyJob === j.id ? "Cek..." : "Cek"}
                         </button>
-                        ${j.publishedUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(j.publishedUrl)}" target="_blank" rel="noreferrer">Buka</a>` : ""}
+                        ${j.publishedUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(j.publishedUrl)}" target="_blank" rel="noopener noreferrer">Buka</a>` : ""}
                       </div>
                     </div>
                   </div>
@@ -1561,9 +2449,29 @@
 
   function renderDrawer() {
     const dr = document.getElementById("cred-drawer");
-    dr.classList.toggle("hidden", !ui.drawerOpen);
-    if (!ui.drawerOpen || !ui.state) return;
-    renderCredentialsInto(document.getElementById("cred-drawer-body"));
+    const panel = dr.querySelector(".drawer-panel");
+    clearTimeout(drawerHideTimer);
+    if (ui.drawerOpen) {
+      dr.classList.remove("hidden");
+      dr.setAttribute("aria-hidden", "false");
+      if (ui.state) renderCredentialsInto(document.getElementById("cred-drawer-body"));
+      requestAnimationFrame(() => dr.classList.add("is-open"));
+      if (!releaseDrawerFocus && panel) {
+        releaseDrawerFocus = trapFocus(panel, closeCredentials);
+      }
+      return;
+    }
+
+    dr.classList.remove("is-open");
+    dr.setAttribute("aria-hidden", "true");
+    if (releaseDrawerFocus) {
+      releaseDrawerFocus();
+      releaseDrawerFocus = null;
+    }
+    const delay = prefersReducedMotion() ? 0 : 260;
+    drawerHideTimer = setTimeout(() => {
+      if (!ui.drawerOpen) dr.classList.add("hidden");
+    }, delay);
   }
 
   function renderCredentialsInto(container) {
@@ -1713,6 +2621,7 @@
         renderCredentialsInto(container);
       };
     });
+    bindTablistKeys(container);
 
     const copyBtn = container.querySelector("#btn-copy-uri");
     copyBtn.onclick = async () => {
@@ -1810,14 +2719,33 @@
     });
   }
 
-  const savedTheme = localStorage.getItem("cp_theme");
-  document.documentElement.classList.toggle("dark", savedTheme ? savedTheme === "dark" : true);
+  const themeBtn = document.getElementById("btn-theme");
+  const themeIcon = document.getElementById("theme-icon");
+  function applyTheme(isDark) {
+    document.documentElement.classList.toggle("dark", isDark);
+    if (themeIcon) themeIcon.innerHTML = isDark ? SUN_SVG : MOON_SVG;
+    if (themeBtn) {
+      themeBtn.setAttribute("aria-pressed", String(isDark));
+      themeBtn.setAttribute("aria-label", isDark ? "Ganti ke tema terang Washi" : "Ganti ke tema gelap Sumi");
+    }
+  }
 
-  document.getElementById("btn-theme").onclick = () => {
+  const savedTheme = localStorage.getItem("cp_theme");
+  applyTheme(savedTheme ? savedTheme === "dark" : true);
+
+  themeBtn.onclick = () => {
     const nextDark = !document.documentElement.classList.contains("dark");
-    document.documentElement.classList.toggle("dark", nextDark);
+    applyTheme(nextDark);
     localStorage.setItem("cp_theme", nextDark ? "dark" : "light");
   };
+
+  window.addEventListener("scroll", () => {
+    if (!playheadTicking) {
+      playheadTicking = true;
+      requestAnimationFrame(syncScrollPlayhead);
+    }
+  }, { passive: true });
+  window.addEventListener("resize", () => requestAnimationFrame(syncScrollPlayhead), { passive: true });
 
   document.getElementById("btn-logout").onclick = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -1836,9 +2764,11 @@
   bindNavLink("brand-link", "/");
   bindNavLink("nav-upload", "/");
   bindNavLink("nav-queue", "/queue");
+  bindNavLink("nav-calendar", "/calendar");
   bindNavLink("nav-analytics", "/analytics");
   bindNavLink("mnav-upload", "/");
   bindNavLink("mnav-queue", "/queue");
+  bindNavLink("mnav-calendar", "/calendar");
   bindNavLink("mnav-analytics", "/analytics");
 
   const openCredBtn = document.getElementById("btn-open-creds");
@@ -1866,9 +2796,9 @@
   else if (q.get("connected")) notify("ok", `${q.get("connected")} akun berhasil dihubungkan`);
   if (q.toString()) history.replaceState(null, "", location.pathname);
 
-  refreshState().then(() => {
+  refreshState(true).then(() => {
     render();
     if (ui.drawerOpen) renderDrawer();
   });
-  setInterval(refreshState, 5000);
+  setInterval(() => refreshState(false), 5000);
 })();
